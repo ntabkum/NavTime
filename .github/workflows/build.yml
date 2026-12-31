@@ -1,10 +1,8 @@
 name: Build and release NavTime
 
+# Manual only: nothing runs when you commit or push. Start it from the Actions tab
+# with "Run workflow" and type the version there.
 on:
-  push:
-    tags: ["v*.*.*"]
-    branches: [main, master]
-  pull_request:
   workflow_dispatch:
     inputs:
       version:
@@ -134,8 +132,6 @@ jobs:
   release:
     name: Publish GitHub release
     needs: build
-    # Tag pushes, pushes to main and manual runs publish; pull requests only build and test
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -172,8 +168,8 @@ jobs:
           sha256sum *.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      # A tag push publishes that tag. A push to main or a manual run publishes v<APP_VERSION> from the
-      # commit it ran on, creating the tag if needed and replacing the files if the
+      # Publishes v<version> (the version typed at Run workflow, else APP_VERSION) from the
+      # commit the run started on, creating the tag if needed and replacing the files if the
       # release already exists.
       - uses: softprops/action-gh-release@v3
         with:
