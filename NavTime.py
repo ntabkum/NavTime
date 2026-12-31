@@ -441,6 +441,7 @@ HTML_TEMPLATE = """
             --disp-bg: #020617; --disp-border: #334155; --disp-text: #4ade80;
             --go: #22c55e; --go-hover: #16a34a; --stop: #ef4444; --stop-hover: #dc2626;
             --btn-text: #ffffff; --shadow: rgba(0,0,0,0.5);
+            --disp-glow: transparent; --logo-on: #facc15;
         }
 
         /* Everything is sized in rem. fitToWindow() sets the root size so the whole
@@ -467,14 +468,14 @@ HTML_TEMPLATE = """
         /* Logo animates only while the generator is running */
         .logo .wave { transform: translateX(-36px); }
         .logo .blip { opacity: 1; }
-        .logo.logo-on { background: #facc15; }
+        .logo.logo-on { background: var(--logo-on); }
         .logo.logo-on .wave { animation: logoScroll 1s linear infinite; }
         .logo.logo-on .blip { animation: logoBlip 1s steps(1) infinite; }
         @keyframes logoScroll { from { transform: translateX(0); } to { transform: translateX(-36px); } }
         @keyframes logoBlip { 0% { opacity: 1; } 50% { opacity: 0.15; } }
         .tc-display { background: var(--disp-bg); border: 0.12rem solid var(--disp-border); font-family: ui-monospace, Menlo, Consolas, monospace;
                       font-size: 2.4rem; white-space: nowrap; overflow: hidden; text-align: center; padding: 0.4em 0.2em;
-                      border-radius: 0.5rem; color: var(--disp-text); letter-spacing: 0.02em; margin-bottom: 1.5rem; box-shadow: inset 0 0.12rem 0.4rem rgba(0,0,0,0.8); }
+                      border-radius: 0.5rem; color: var(--disp-text); letter-spacing: 0.02em; margin-bottom: 1.5rem; box-shadow: inset 0 0.12rem 0.4rem rgba(0,0,0,0.8); text-shadow: 0 0 0.7rem var(--disp-glow); }
         /* Timecode fills the card width and grows/shrinks with it */
         @supports (font-size: 1cqw) {
             .tc-display { font-size: 12.5cqw; }
@@ -585,7 +586,26 @@ HTML_TEMPLATE = """
                 'accent': '#ffff00', 'input-bg': '#000000', 'border': '#ffffff',
                 'disp-bg': '#000000', 'disp-border': '#ffffff', 'disp-text': '#00ff00',
                 'go': '#15803d', 'go-hover': '#166534', 'stop': '#b91c1c', 'stop-hover': '#991b1b',
-                'btn-text': '#ffffff', 'shadow': 'rgba(0,0,0,0)' } }
+                'btn-text': '#ffffff', 'shadow': 'rgba(0,0,0,0)' } },
+            // Control-room looks. The last three are dim on purpose: a dark room, no glare.
+            broadcast: { name: 'Broadcast Master Control', scheme: 'dark', vars: {
+                'bg': '#0a0c0f', 'card': '#14181d', 'card-border': '#2a323b', 'text': '#e8ecf0', 'muted': '#9aa6b2',
+                'accent': '#f5a623', 'input-bg': '#0a0c0f', 'border': '#3d4856',
+                'disp-bg': '#000000', 'disp-border': '#3d4856', 'disp-text': '#f4f7fa', 'disp-glow': 'rgba(255,255,255,0.22)',
+                'go': '#15803d', 'go-hover': '#166534', 'stop': '#dc2626', 'stop-hover': '#b91c1c',
+                'btn-text': '#ffffff', 'shadow': 'rgba(0,0,0,0.6)' } },
+            cockpit: { name: 'Cockpit Green', scheme: 'dark', vars: {
+                'bg': '#040905', 'card': '#0a130b', 'card-border': '#1a4120', 'text': '#d1fad0', 'muted': '#86c987',
+                'accent': '#4dff5e', 'input-bg': '#040905', 'border': '#2a6a33',
+                'disp-bg': '#010301', 'disp-border': '#24702d', 'disp-text': '#39ff5a', 'disp-glow': 'rgba(57,255,90,0.5)',
+                'go': '#15803d', 'go-hover': '#166534', 'stop': '#dc2626', 'stop-hover': '#b91c1c',
+                'btn-text': '#ffffff', 'shadow': 'rgba(0,0,0,0.65)' } },
+            submarine: { name: 'Submarine Red', scheme: 'dark', vars: {
+                'bg': '#080000', 'card': '#140404', 'card-border': '#3d0f0c', 'text': '#ff8f84', 'muted': '#c25a50',
+                'accent': '#ff4538', 'input-bg': '#080000', 'border': '#7a1f1a',
+                'disp-bg': '#030000', 'disp-border': '#7a1f1a', 'disp-text': '#ff3b2e', 'disp-glow': 'rgba(255,59,46,0.55)',
+                'go': '#6b1712', 'go-hover': '#8a2018', 'stop': '#c8281c', 'stop-hover': '#a82017',
+                'btn-text': '#fff1ee', 'shadow': 'rgba(0,0,0,0.7)', 'logo-on': '#ff3b30' } }
         };
         const SIZES = ['100', '75', '50'];
         const SETTINGS_KEY = 'nava_tc_settings';
@@ -1549,7 +1569,13 @@ HTML_TEMPLATE = """
                 document.getElementById('follow_mode').value === 'follow';
         }
 
+        // Following the server never starts a generator on this device, it only joins the server's
+        function updateStartLabel() {
+            document.getElementById('startBtn').textContent = followsServer() ? 'Start' : 'Start Generator';
+        }
+
         function updateStateUI(st) {
+            updateStartLabel();
             const badge = document.getElementById('statusBadge');
             const active = st.running || browserRunning;
             document.querySelector('.logo').classList.toggle('logo-on', !!active);
@@ -1843,7 +1869,7 @@ HTML_TEMPLATE = """
                 const opt = document.createElement('option');
                 opt.value = c.ip;
                 opt.textContent = (c.name ? c.name + ' \u2013 ' : '') + c.ip
-                    + (c.tailscale ? ' (Tailscale, remote access)' : c.default ? ' (default)' : c.linklocal ? ' (no network)' : '');
+                    + (c.vpn ? ' (' + c.vpn + ', remote access)' : c.default ? ' (default)' : c.linklocal ? ' (no network)' : '');
                 sel.appendChild(opt);
             });
             sel.value = current.ip;
@@ -1856,15 +1882,18 @@ HTML_TEMPLATE = """
             const tsStatus = document.getElementById('tsStatus');
             const ts = netInfo.tailscale || {};
             const hasTsChoice = netInfo.choices.some(c => c.tailscale);
+            const hasVpnChoice = netInfo.choices.some(c => c.vpn);
             tsStatus.hidden = isRemoteClient;
             if (ts.running) {
                 tsStatus.textContent = 'Tailscale: connected' + (ts.name ? ' as ' + ts.name : '') + ' (' + ts.ip + '). Pick it in Network adapter to get a QR code for devices outside this network.';
             } else if (hasTsChoice) {
                 tsStatus.textContent = 'Tailscale: adapter found. Pick it in Network adapter to get a QR code for devices outside this network.';
+            } else if (hasVpnChoice) {
+                tsStatus.textContent = 'ZeroTier: adapter found. Pick it in Network adapter to get a QR code for devices outside this network.';
             } else if (ts.installed) {
                 tsStatus.textContent = 'Tailscale: installed, but not signed in or turned off on this computer.';
             } else {
-                tsStatus.textContent = 'Tailscale: not found on this computer. To reach NavTime from outside this network without opening the router, install Tailscale here and on the other device (tailscale.com), sign in to the same account, then open this tab again.';
+                tsStatus.textContent = 'Remote access: to reach NavTime from outside this network without opening the router, install Tailscale (tailscale.com) or ZeroTier (zerotier.com) on this computer and on the other device, join the same account or network, then open this tab again.';
             }
             if (netInfo.local_only) {
                 qrBox.hidden = true;
@@ -1876,8 +1905,8 @@ HTML_TEMPLATE = """
                 qrBox.hidden = false;
                 img.onload = scheduleFit;
                 img.src = '/api/qr?ip=' + encodeURIComponent(current.ip) + '&t=' + Date.now();
-                hint.textContent = current.tailscale
-                    ? 'Remote access: the other device needs Tailscale running and signed in to the same account. Then scan this code or open the address, from any network. The access token is still required, and the QR code carries it.'
+                hint.textContent = current.vpn
+                    ? 'Remote access: the other device needs ' + current.vpn + (current.vpn === 'Tailscale' ? ' running and signed in to the same account' : ' running and joined to the same network') + '. Then scan this code or open the address, from any network. The access token is still required, and the QR code carries it.'
                     : 'Scan with the iPhone or Android camera. The other device must be on the same network as this adapter. Other devices need the access token, which the QR code carries. Use a network you trust.';
             }
             scheduleFit();
@@ -1924,11 +1953,13 @@ HTML_TEMPLATE = """
             const refresh = () => {
                 const browser = document.getElementById('audio_device').value === 'browser';
                 document.getElementById('followField').style.display = browser ? '' : 'none';
+                updateStartLabel();
                 updateSummary();
                 if (lastStatus) updateStateUI(lastStatus);
             };
             sel.addEventListener('change', () => {
                 try { localStorage.setItem(FOLLOW_KEY, sel.value); } catch (e) {}
+                updateStartLabel();
                 updateSummary();
                 if (lastStatus) updateStateUI(lastStatus);
             });
@@ -2660,15 +2691,18 @@ def network_choices():
     for name, ip in get_bind_addresses(BIND_HOST):
         if up and name and up.get(name) is False:
             continue  # adapter is down or unplugged
-        is_ts = is_tailscale_ip(ip) or "tailscale" in name.lower()
+        lname = name.lower()
+        is_ts = is_tailscale_ip(ip) or "tailscale" in lname
+        vpn = "Tailscale" if is_ts else ("ZeroTier" if ("zerotier" in lname or re.match(r"^zt", lname)) else "")
         choices.append({
             "name": name,
             "ip": ip,
             "url": f"http://{ip}:{SERVER_PORT}",
-            "default": ip == default_ip and not is_ts,
+            "default": ip == default_ip and not vpn,
             "loopback": ip.startswith("127."),
             "linklocal": ip.startswith("169.254."),
             "tailscale": is_ts,
+            "vpn": vpn,
             "dns_name": ts["name"] if is_ts and ts["ip"] == ip else "",
         })
     if (ts["running"] and BIND_HOST in ("0.0.0.0", "")
@@ -2676,11 +2710,11 @@ def network_choices():
         # Tailscale is up but the adapter was not listed (for example without psutil)
         choices.append({"name": "Tailscale", "ip": ts["ip"], "url": f"http://{ts['ip']}:{SERVER_PORT}",
                         "default": False, "loopback": False, "linklocal": False,
-                        "tailscale": True, "dns_name": ts["name"]})
+                        "tailscale": True, "vpn": "Tailscale", "dns_name": ts["name"]})
     usable = [c for c in choices if not c["loopback"]]
     if usable:
         choices = usable
-    choices.sort(key=lambda c: (not c["default"], c["linklocal"], c["loopback"], not c["tailscale"]))
+    choices.sort(key=lambda c: (not c["default"], c["linklocal"], c["loopback"], not c["vpn"]))
     if choices and not any(c["default"] for c in choices):
         choices[0]["default"] = True   # for example a computer that only has Tailscale
     return choices
