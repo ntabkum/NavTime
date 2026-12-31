@@ -426,7 +426,7 @@ HTML_TEMPLATE = """
         /* Wide windows: timecode on the left, controls on the right */
         .container.wide-layout { max-width: 76rem; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.5rem; align-items: center; }
         .wide-layout .tc-display { margin-bottom: 0; }
-        .lockinfo { text-align: center; font-size: 0.85rem; color: var(--muted); margin: -0.9rem 0 1.2rem; font-variant-numeric: tabular-nums; }
+        .lockinfo { min-height: 1.3em; text-align: center; font-size: 0.85rem; color: var(--muted); margin: -0.9rem 0 1.2rem; font-variant-numeric: tabular-nums; }
         .wide-layout .lockinfo { margin: 0.7rem 0 0; }
         h1 .ver { font-size: 0.75rem; font-weight: 600; color: var(--muted, #8a93a6); border: 1px solid currentColor; border-radius: 999px; padding: 0.1rem 0.55rem; align-self: flex-end; margin-bottom: 0.25rem; opacity: 0.8; }
         h1 { font-size: 1.6rem; margin: 0 0 1.2rem; color: var(--accent); text-align: center; display: flex; align-items: center; justify-content: center; gap: 0.7rem; }
@@ -457,6 +457,7 @@ HTML_TEMPLATE = """
         /* Phones/tablets zoom into inputs smaller than 16px */
         @media (pointer: coarse) { select, input { font-size: max(16px, 1rem); } }
         select { text-overflow: ellipsis; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 1.1rem) 50%, calc(100% - 0.8rem) 50%; background-size: 0.3rem 0.3rem, 0.3rem 0.3rem; background-repeat: no-repeat; padding-right: 2.2rem; }
+        button:disabled { opacity: 0.4; cursor: not-allowed; }
         button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
         button { flex: 1; min-height: 3rem; padding: 0.75rem; font-size: 1rem; font-weight: bold; border: none; border-radius: 0.4rem; cursor: pointer; transition: background 0.2s, color 0.2s; }
         .tab { min-height: 2.6rem; padding: 0.5rem 0.75rem; background: transparent; color: var(--muted); border-bottom: 0.2rem solid transparent; border-radius: 0.4rem 0.4rem 0 0; font-weight: 600; margin-bottom: -1px; }
@@ -492,7 +493,7 @@ HTML_TEMPLATE = """
         #panelSettings h2 { font-size: 1rem; margin: 0 0 0.9rem; padding-bottom: 0.4rem; color: var(--accent); border-bottom: 1px solid var(--border); }
         .primary-btn { flex: 1 1 12rem; background: var(--accent); color: var(--bg); }
         .primary-btn:hover { filter: brightness(1.12); }
-        .summary { grid-column: 1 / -1; text-align: center; font-size: 0.95rem; color: var(--muted); }
+        .summary { min-height: 1.4em; grid-column: 1 / -1; text-align: center; font-size: 0.95rem; color: var(--muted); }
         .note { grid-column: 1 / -1; padding: 0.6rem 0.8rem; border: 1px solid var(--accent); border-radius: 0.4rem; font-size: 0.9rem; color: var(--text); }
         .ghost-btn { flex: none; min-height: 2.5rem; background: transparent; color: var(--text); border: 1px solid var(--border); font-weight: 600; }
         .ghost-btn:hover { border-color: var(--accent); }
@@ -605,7 +606,7 @@ HTML_TEMPLATE = """
         </div>
         
         <div class="tc-display" id="tcDisplay">00:00:00:00</div>
-        <div class="lockinfo" id="lockInfo" role="status" hidden></div>
+        <div class="lockinfo" id="lockInfo" role="status">&nbsp;</div>
         </div>
 
         <div class="controls">
@@ -767,6 +768,10 @@ HTML_TEMPLATE = """
 
         let audioCtx = null;
         let scriptNode = null;
+        let workletNode = null;     // the timecode is generated off the main thread, so page work cannot disturb it
+        let audioRunId = 0;         // changes on every start and stop, so a slow start can notice it was cancelled
+        let audioCfg = null;        // settings of the running browser audio, for periodic clock updates
+        let workletInfo = { error: 0, slew: 0 };
         let browserRunning = false;
         let ntpFromClient = 0;      // true (NTP) time minus this device's clock, seconds
         let clockSamples = [];
@@ -797,6 +802,7 @@ HTML_TEMPLATE = """
         ];
         const MAX_FONT = 48;
         let fitQueued = false;
+        let currentWide = false;
         let lastWidth = 0;
 
         function fitToWindow() {
@@ -816,7 +822,7 @@ HTML_TEMPLATE = """
                 return needed <= height && root.scrollWidth <= width;
             };
 
-            let best = null;
+            const results = [];
             LAYOUTS.forEach(layout => {
                 const limit = Math.min(MAX_FONT, width / layout.minWidthRem);
                 if (layout.wide && limit < minFont) return;
@@ -832,10 +838,17 @@ HTML_TEMPLATE = """
                     }
                 }
                 const ok = fits(lo);
-                if (!best || (ok && !best.ok) || (ok === best.ok && lo > best.size + 0.25)) {
-                    best = { wide: layout.wide, size: lo, ok: ok };
-                }
+                results.push({ wide: layout.wide, size: lo, ok: ok });
             });
+            // Keep the current layout unless the other one is clearly bigger (stops flip-flopping near the switch point)
+            let best = results[0];
+            results.forEach(r => {
+                if (r === best) return;
+                const margin = r.wide === currentWide ? 1.0 : 1.15;
+                const bestMargin = best.wide === currentWide ? 1.0 : 1.15;
+                if ((r.ok && !best.ok) || (r.ok === best.ok && r.size / margin > best.size / bestMargin)) best = r;
+            });
+            currentWide = best.wide;
 
             box.classList.toggle('wide-layout', best.wide);
             // Interface Size is a fraction of the best fit
@@ -1035,6 +1048,106 @@ HTML_TEMPLATE = """
             }
         }
 
+        // ---- AudioWorklet: generates the LTC signal on the audio thread ----
+        // The page's own work (switching tabs, resizing, drawing) runs on the main thread and can
+        // stall for tens of milliseconds. Generating the audio there would leave gaps, so the signal
+        // is generated in an AudioWorklet, which keeps running whatever the page is doing. The same
+        // functions as the fallback path are used (copied into the worklet as text).
+        function ltcProcessorBody() {
+            class LtcProcessor extends AudioWorkletProcessor {
+                constructor(options) {
+                    super();
+                    const o = options.processorOptions;
+                    this.o = o;
+                    this.disc = new FrameDiscipline(o.rfps, sampleRate);
+                    this.ntp = o.ntp; this.zoneSec = o.zoneSec; this.hw = o.hw || 0;
+                    this.manualT0 = o.manualT0; this.manualStartSod = o.manualStartSod;
+                    this.buf = new Float32Array(0); this.pos = 0;
+                    this.anchor = 0; this.n = 0;     // wall clock minus audio clock, averaged
+                    this.alive = true;
+                    this.port.onmessage = (e) => {
+                        const m = e.data;
+                        if (m.stop) { this.alive = false; return; }
+                        if (m.ntp !== undefined) this.ntp = m.ntp;
+                        if (m.zoneSec !== undefined) this.zoneSec = m.zoneSec;
+                        if (m.hw !== undefined) this.hw = m.hw;
+                        if (m.manualT0 !== undefined) this.manualT0 = m.manualT0;
+                        if (m.rejam) this.disc.frame = null;
+                    };
+                }
+                targetSod(t) {
+                    if (this.o.source === 'manual') return (this.manualStartSod + (t - this.manualT0)) % 86400.0;
+                    return (((t + this.zoneSec) % 86400) + 86400) % 86400;
+                }
+                process(inputs, outputs) {
+                    if (!this.alive) return false;
+                    const out = outputs[0][0];
+                    const o = this.o;
+                    // The audio clock is steady but the wall clock is read in bursts, so average the difference
+                    const w = Date.now() / 1000.0 - currentTime;
+                    this.n++;
+                    this.anchor += (w - this.anchor) / Math.min(this.n, 500);
+                    const base = this.anchor + currentTime + this.ntp + o.offsetSec + this.hw;
+                    for (let i = 0; i < out.length; i++) {
+                        if (this.pos >= this.buf.length) {
+                            const frameNo = this.disc.nextFrame(this.targetSod(base + i / sampleRate));
+                            const tc = frameToTimecode(frameNo, o.nominal, o.drop);
+                            const pad = (v) => String(v).padStart(2, '0');
+                            const text = pad(tc[0]) + ':' + pad(tc[1]) + ':' + pad(tc[2]) + (o.drop ? ';' : ':') + pad(tc[3]);
+                            this.buf = encodeSmpteFrame(tc[0], tc[1], tc[2], tc[3], o.nominal, o.drop, this.disc.samplesForFrame());
+                            this.pos = 0;
+                            this.port.postMessage({ tc: text, err: this.disc.error, slew: this.disc.slew });
+                        }
+                        out[i] = this.buf[this.pos++];
+                    }
+                    return true;
+                }
+            }
+            registerProcessor('ltc-processor', LtcProcessor);
+        }
+
+        let workletUrl = null;
+
+        async function ensureWorklet(ctx) {
+            if (!ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') throw new Error('no worklet');
+            if (ctx.__ltcLoaded) return;
+            if (!workletUrl) {
+                const src = 'const JAM_THRESHOLD = 0.5, MAX_SLEW = 300e-6, LOOP_KP = 0.01, LOOP_KI = 2e-5, ERR_FILTER = 60;\\n' +
+                    'let ltcLevel = 1.0;\\n' +
+                    FrameDiscipline.toString() + '\\n' + realFps.toString() + '\\n' +
+                    frameToTimecode.toString() + '\\n' + encodeSmpteFrame.toString() + '\\n' +
+                    '(' + ltcProcessorBody.toString() + ')();\\n';
+                workletUrl = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
+            }
+            await ctx.audioWorklet.addModule(workletUrl);
+            ctx.__ltcLoaded = true;
+        }
+
+        function zoneSecondsFor(cfg, join) {
+            const fixedZone = (cfg.time_source === 'ntp' && cfg.timezone !== 'local');
+            if (fixedZone) return (parseInt(cfg.timezone, 10) || 0) * 3600;
+            if (join && serverZoneSec !== null) return serverZoneSec;   // the server computer's zone
+            return -new Date().getTimezoneOffset() * 60;
+        }
+
+        function outputLatencyNow() {
+            return (audioCtx && (audioCtx.outputLatency || audioCtx.baseLatency)) || 0;
+        }
+
+        // Tell the audio thread about clock updates (called every few seconds)
+        function pushWorkletSync() {
+            if (!workletNode || !audioCfg) return;
+            workletNode.port.postMessage({ ntp: ntpFromClient, zoneSec: zoneSecondsFor(audioCfg.cfg, audioCfg.join),
+                                           hw: outputLatencyNow() });
+        }
+
+        // Jump straight to the corrected timeline
+        function rejamAudio(newManualT0) {
+            if (newManualT0 !== undefined) manualT0 = newManualT0;
+            if (workletNode) workletNode.port.postMessage({ rejam: true, manualT0: manualT0 });
+            else if (disc) disc.frame = null;
+        }
+
         // Offset between this device's clock and the server's NTP-corrected time. Measured
         // like NTP does (shortest round trip wins), repeated every few seconds while running.
         async function calibrateClock(count) {
@@ -1058,6 +1171,7 @@ HTML_TEMPLATE = """
                 ntpFromClient = sorted[Math.floor(sorted.length / 2)];
                 lastRtt = best.rtt;
             }
+            pushWorkletSync();
         }
 
         // iPhones and Android phones only allow sound to start from inside the tap on
@@ -1082,8 +1196,9 @@ HTML_TEMPLATE = """
             if (primedCtx) { try { primedCtx.close(); } catch (e) {} primedCtx = null; }
         }
 
-        function startBrowserAudio(config, join) {
+        async function startBrowserAudio(config, join) {
             stopBrowserAudio(true);
+            const myRun = audioRunId;
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
             if (primedCtx) {
                 if (audioCtx && audioCtx !== primedCtx) { try { audioCtx.close(); } catch (e) {} }
@@ -1093,6 +1208,11 @@ HTML_TEMPLATE = """
                 audioCtx = new AudioContextClass({ sampleRate: 48000 });
             }
             if (audioCtx.state === 'suspended') audioCtx.resume();
+
+            // Load the audio-thread generator first, so the start time below is not delayed by it
+            let useWorklet = true;
+            try { await ensureWorklet(audioCtx); } catch (e) { useWorklet = false; }
+            if (myRun !== audioRunId) return;      // Stop was pressed while loading
 
             const sampleRate = audioCtx.sampleRate;
             const fps = config.fps;
@@ -1135,6 +1255,34 @@ HTML_TEMPLATE = """
                 return (((t + zoneSec) % 86400) + 86400) % 86400;
             };
 
+            audioCfg = { cfg: config, join: join };
+            if (useWorklet) {
+                workletNode = new AudioWorkletNode(audioCtx, 'ltc-processor', {
+                    numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1],
+                    processorOptions: {
+                        rfps: rfps, nominal: nominal, drop: drop, offsetSec: offsetSec, source: config.time_source,
+                        ntp: ntpFromClient, zoneSec: zoneSecondsFor(config, join), hw: outputLatencyNow(),
+                        manualT0: manualT0, manualStartSod: manualStartSod
+                    }
+                });
+                workletNode.port.onmessage = (e) => {
+                    const m = e.data;
+                    if (m.tc !== undefined) {
+                        document.getElementById('tcDisplay').textContent = m.tc;
+                        workletInfo = { error: m.err, slew: m.slew };
+                    }
+                };
+                workletNode.connect(audioCtx.destination);
+                browserRunning = true;
+                if (!join) {
+                    reportTimer = setInterval(() => {
+                        fetch('/api/report', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ timecode: document.getElementById('tcDisplay').textContent }) }).catch(() => {});
+                    }, 500);
+                }
+                return;
+            }
+
             scriptNode = audioCtx.createScriptProcessor(2048, 0, 1);
             scriptNode.onaudioprocess = (e) => {
                 if (!browserRunning) return;
@@ -1174,6 +1322,12 @@ HTML_TEMPLATE = """
 
         function stopBrowserAudio(keepCtx) {
             browserRunning = false;
+            audioRunId++;
+            if (workletNode) {
+                try { workletNode.port.postMessage({ stop: true }); workletNode.disconnect(); } catch (e) {}
+                workletNode = null;
+            }
+            audioCfg = null;
             clearInterval(clockTimer);
             clockTimer = null;
             clearInterval(reportTimer);
@@ -1199,7 +1353,7 @@ HTML_TEMPLATE = """
                 stopBrowserAudio(true);          // keep the audio engine: phones only allow starting it on a tap
                 await calibrateClock(clockSamples.length ? 3 : 6);
                 const offset = parseFloat(document.getElementById('offset_seconds').value) || 0;
-                startBrowserAudio({
+                await startBrowserAudio({
                     time_source: st.time_source, fps: st.fps, drop_frame: st.drop_frame,
                     timezone: st.timezone, manual_start: st.manual_start, offset_seconds: offset
                 }, { manualStartSod: st.manual_start_sod, manualT0: st.manual_t0 });
@@ -1226,9 +1380,8 @@ HTML_TEMPLATE = """
             if (browserRunning && serverSignature(st) === followSig) {
                 // Same run: only the starting moment of a manual timecode may still be refined
                 if (st.time_source === 'manual' && Math.abs(st.manual_t0 - followT0) > 0.005) {
-                    manualT0 = st.manual_t0;
                     followT0 = st.manual_t0;
-                    if (disc) disc.frame = null;   // jump straight to the corrected timeline
+                    rejamAudio(st.manual_t0);      // jump straight to the corrected timeline
                 }
                 return;
             }
@@ -1249,13 +1402,25 @@ HTML_TEMPLATE = """
             };
         }
 
-        async function startGenerator() {
+        async function startGenerator(opts) {
+            const restart = !!(opts && opts.restart);   // Save and Apply restarts; the Start button never does
+            if (!restart) {
+                // Already running (here or on another device), or already following: Start does nothing.
+                // Only Stop ends the timecode.
+                if (browserRunning || followIntent) return;
+                try {
+                    const cur = await (await fetch('/api/status', { cache: 'no-store' })).json();
+                    // A device that follows the server may join a running generator; any other Start does nothing
+                    if (cur.running && !followsServer()) { updateStateUI(cur); return; }
+                } catch (err) {}
+            }
             if (document.getElementById('audio_device').value === 'browser' &&
                 !(audioCtx && audioCtx.state === 'running')) primeAudio();
             else discardPrimedAudio();
             const data = readConfig();
+            if (restart) data.restart = true;
 
-            if (data.audio_device === 'browser' && document.getElementById('follow_mode').value === 'follow') {
+            if (!restart && data.audio_device === 'browser' && document.getElementById('follow_mode').value === 'follow') {
                 // Follow the server: join its generator now, or as soon as it starts, and keep
                 // following through stops and restarts until Stop is pressed on this device.
                 stopBrowserAudio();
@@ -1292,7 +1457,7 @@ HTML_TEMPLATE = """
                 try {
                     clockSamples = [];
                     await calibrateClock(6);
-                    startBrowserAudio(data);
+                    await startBrowserAudio(data);
                     // Keep following the server's NTP clock for as long as it runs
                     clockTimer = setInterval(() => calibrateClock(2), 10000);
                 } catch (err) {
@@ -1336,10 +1501,16 @@ HTML_TEMPLATE = """
 
         let lastBadge = 'Stopped';
 
+        function followsServer() {
+            return document.getElementById('audio_device').value === 'browser' &&
+                document.getElementById('follow_mode').value === 'follow';
+        }
+
         function updateStateUI(st) {
             const badge = document.getElementById('statusBadge');
             const active = st.running || browserRunning;
             document.querySelector('.logo').classList.toggle('logo-on', !!active);
+            document.getElementById('startBtn').disabled = !!(browserRunning || followIntent || (st.running && !followsServer()));
             if (active) {
                 badge.className = 'status-badge running';
                 badge.textContent = browserRunning ? 'Running (This Device Audio)'
@@ -1359,9 +1530,10 @@ HTML_TEMPLATE = """
             const el = document.getElementById('lockInfo');
             let text = '';
             const sign = (v, digits) => (v >= 0 ? '+' : '\u2212') + Math.abs(v).toFixed(digits);
-            if (browserRunning && disc) {
+            if (browserRunning && (workletNode || disc)) {
+                const dv = workletNode ? workletInfo : disc;
                 text = (followingServer ? 'Following server \u00b7 ' : '') +
-                    `Phase ${sign(disc.error * 1000, 1)} ms \u00b7 rate ${sign(disc.slew * 1e6, 0)} ppm`;
+                    `Phase ${sign(dv.error * 1000, 1)} ms \u00b7 rate ${sign(dv.slew * 1e6, 0)} ppm`;
             } else if (followIntent) {
                 text = 'Following server \u00b7 waiting for it to start';
             } else if (st.running && st.audio_device !== 'browser') {
@@ -1370,12 +1542,9 @@ HTML_TEMPLATE = """
             if (text && st.time_source === 'ntp' && st.ntp_ok === false) {
                 text += ' \u00b7 NTP unreachable, holding last offset';
             }
-            if (el.textContent !== text) {
-                el.textContent = text;
-                const wasHidden = el.hidden;
-                el.hidden = !text;
-                if (wasHidden !== el.hidden) scheduleFit();
-            }
+            // The line keeps its space when empty, so the layout does not jump when it appears
+            const shown = text || '\u00a0';
+            if (el.textContent !== shown) el.textContent = shown;
         }
 
         // The window shows the timecode the server holds: the running value, and after Stop the
@@ -1506,11 +1675,9 @@ HTML_TEMPLATE = """
                     text += document.getElementById('drop_frame').value === 'true' ? ' DF' : ' NDF';
                 }
             }
-            if (line.textContent !== text || line.hidden !== hidden) {
-                line.textContent = text;
-                line.hidden = hidden;
-                scheduleFit();
-            }
+            const shown = text || '\u00a0';
+            if (line.textContent !== shown) line.textContent = shown;
+            line.style.visibility = hidden ? 'hidden' : '';
         }
 
         function showNote(msg) {
@@ -1550,7 +1717,7 @@ HTML_TEMPLATE = """
             if (!browserRunning) showIdleTimecode(st);
             if (browserRunning && !followingServer) {
                 showNote('Settings saved and applied to the running generator.');
-                await startGenerator();
+                await startGenerator({ restart: true });
             } else if (st && st.running && st.audio_device !== 'browser') {
                 const data = readConfig();
                 data.audio_device = st.audio_device;
@@ -1691,10 +1858,12 @@ HTML_TEMPLATE = """
                 const browser = document.getElementById('audio_device').value === 'browser';
                 document.getElementById('followField').style.display = browser ? '' : 'none';
                 updateSummary();
+                if (lastStatus) updateStateUI(lastStatus);
             };
             sel.addEventListener('change', () => {
                 try { localStorage.setItem(FOLLOW_KEY, sel.value); } catch (e) {}
                 updateSummary();
+                if (lastStatus) updateStateUI(lastStatus);
             });
             document.getElementById('audio_device').addEventListener('change', refresh);
             refresh();
@@ -2129,7 +2298,8 @@ def start_generator():
     audio_device = req_data.get("audio_device", "default")
 
     restart = bool(req_data.get("restart"))   # Save and Apply while the generator is running
-    if state["running"] and audio_device != "browser" and not restart:
+    if state["running"] and not restart:
+        # Already running: pressing Start again changes nothing. Only Stop ends it.
         return jsonify({**state, "server_time": time.time()})
 
     if audio_device != "browser" and sd is None:
