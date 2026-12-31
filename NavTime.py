@@ -2,6 +2,8 @@ import datetime
 import hashlib
 import hmac
 import io
+import ipaddress
+import json
 import secrets
 import os
 import re
@@ -53,6 +55,9 @@ state = {
     "running": False,
     "time_source": "pc",
     "ntp_server": "pool.ntp.org",
+    "ntp_max_stratum": 0,          # 0 = any, 1 = stratum 1 only, 2 = stratum 1 or 2
+    "ntp_stratum": None,
+    "ntp_note": "",
     "time_server_url": "",
     "fps": 29.97,
     "timezone": "local",
@@ -271,19 +276,45 @@ def sync_external_clock(quick=False):
     source = state["time_source"]
     if source == "ntp":
         client = ntplib.NTPClient()
+        max_stratum = int(state["ntp_max_stratum"] or 0)
+        strict = max_stratum > 0
         best = None
-        for i in range(1 if quick else NTP_SAMPLES):
+        good = 0
+        rejected = None          # stratum of the last reply that was turned away
+        # A pool hands out a different server on each request, so when a stratum limit is set a few
+        # extra requests are made to find servers that meet it.
+        attempts = (1 if quick else NTP_SAMPLES) * (3 if strict else 1)
+        want = 1 if quick else NTP_SAMPLES
+        for i in range(attempts):
             try:
                 r = client.request(state["ntp_server"], version=3, timeout=1.5)
             except Exception:
                 break
-            if best is None or r.delay < best.delay:
-                best = r
-            if i < NTP_SAMPLES - 1 and not quick:
+            if r.stratum < 1 or r.stratum > 15:        # 0 = server refused or not synchronised; 16 = unsynchronised
+                rejected = r.stratum
+            elif strict and r.stratum > max_stratum:
+                rejected = r.stratum
+            else:
+                good += 1
+                if best is None or r.delay < best.delay:
+                    best = r
+            if good >= want:
+                break
+            if not quick:
                 time.sleep(0.15)
         if best is None:
             state["ntp_ok"] = False
+            if rejected is not None and strict and 1 <= rejected <= 15:
+                state["ntp_stratum"] = rejected
+                limit = "stratum 1" if max_stratum == 1 else "stratum 1 or 2"
+                state["ntp_note"] = f"{state['ntp_server']} is stratum {rejected}, not {limit}"
+            elif rejected is not None:
+                state["ntp_note"] = f"{state['ntp_server']} is not giving a usable time (stratum {rejected})"
+            else:
+                state["ntp_note"] = f"{state['ntp_server']} could not be reached"
         else:
+            state["ntp_stratum"] = best.stratum
+            state["ntp_note"] = ""
             record_clock_offset(best.offset, best.delay)  # offset already corrects for network delay
     elif source == "server" and state["time_server_url"]:
         best = None
@@ -307,6 +338,8 @@ def sync_external_clock(quick=False):
         _offset_history.clear()
         state["clock_offset"] = 0.0
         state["ntp_ok"] = True
+        state["ntp_stratum"] = None
+        state["ntp_note"] = ""
 
 
 def clock_sync_loop():
@@ -671,14 +704,21 @@ HTML_TEMPLATE = """
             <div class="form-group conditional" id="ntpField">
                 <label for="ntp_preset">NTP Server</label>
                 <select id="ntp_preset" aria-describedby="ntpHint">
-                    <option value="pool.ntp.org">pool.ntp.org (worldwide pool)</option>
-                    <option value="time.nist.gov">time.nist.gov (NIST, USA)</option>
+                    <option value="pool.ntp.org">pool.ntp.org (worldwide pool, mixed strata)</option>
+                    <option value="time.nist.gov">time.nist.gov (NIST, USA, stratum 1)</option>
                     <option value="time.windows.com">time.windows.com (Microsoft)</option>
                     <option value="time.apple.com">time.apple.com (Apple)</option>
                     <option value="__custom__">Other (type an address)...</option>
                 </select>
                 <input type="text" id="ntp_server" name="ntp_server" value="pool.ntp.org" autocomplete="off" autocapitalize="none" spellcheck="false" style="margin-top:0.5rem">
                 <p class="hint" id="ntpHint"></p>
+                <label for="ntp_max_stratum" style="margin-top:0.8rem">NTP Stratum</label>
+                <select id="ntp_max_stratum" name="ntp_max_stratum" aria-describedby="stratumHint">
+                    <option value="0">Any stratum</option>
+                    <option value="1">Stratum 1 only</option>
+                    <option value="2">Stratum 1 or 2 (a nearby server is fine)</option>
+                </select>
+                <p class="hint" id="stratumHint">With a limit, replies from servers above it are ignored, and NavTime will not start if the server is above it.</p>
             </div>
 
             <div class="form-group conditional" id="tzField">
@@ -759,6 +799,8 @@ HTML_TEMPLATE = """
                 <button type="button" class="ghost-btn" id="copyUrlBtn">Copy</button>
             </div>
             <p class="hint" id="connHint"></p>
+            <p class="hint" id="tsLine" hidden></p>
+            <p class="hint" id="tsStatus"></p>
         </div>
         </div>
     </div>
@@ -1392,6 +1434,7 @@ HTML_TEMPLATE = """
             return {
                 time_source: document.getElementById('time_source').value,
                 ntp_server: document.getElementById('ntp_server').value,
+                ntp_max_stratum: parseInt(document.getElementById('ntp_max_stratum').value, 10) || 0,
                 time_server_url: document.getElementById('time_server_url').value,
                 fps: parseFloat(document.getElementById('fps').value),
                 drop_frame: document.getElementById('drop_frame').value === 'true',
@@ -1539,8 +1582,12 @@ HTML_TEMPLATE = """
             } else if (st.running && st.audio_device !== 'browser') {
                 text = `Phase ${sign(st.phase_error_ms, 1)} ms \u00b7 rate ${sign(st.slew_ppm, 0)} ppm`;
             }
-            if (text && st.time_source === 'ntp' && st.ntp_ok === false) {
-                text += ' \u00b7 NTP unreachable, holding last offset';
+            if (text && st.time_source === 'ntp') {
+                if (st.ntp_ok === false) {
+                    text += ' \u00b7 ' + (st.ntp_note || 'NTP unreachable') + ', holding last offset';
+                } else if (st.ntp_stratum) {
+                    text += ' \u00b7 NTP stratum ' + st.ntp_stratum;
+                }
             }
             // The line keeps its space when empty, so the layout does not jump when it appears
             const shown = text || '\u00a0';
@@ -1599,8 +1646,8 @@ HTML_TEMPLATE = """
 
         // ---- Timecode settings (source, frame rate, DF/NDF): saved with "Save and Apply" ----
         const GEN_KEY = 'nava_tc_generator';
-        const GEN_FIELDS = ['time_source', 'manual_start', 'ntp_server', 'timezone', 'time_server_url', 'fps', 'drop_frame'];
-        const GEN_DEFAULTS = { time_source: 'pc', manual_start: '00:00:00:00', ntp_server: 'pool.ntp.org',
+        const GEN_FIELDS = ['time_source', 'manual_start', 'ntp_server', 'ntp_max_stratum', 'timezone', 'time_server_url', 'fps', 'drop_frame'];
+        const GEN_DEFAULTS = { time_source: 'pc', manual_start: '00:00:00:00', ntp_server: 'pool.ntp.org', ntp_max_stratum: '0',
                                timezone: 'local', time_server_url: '', fps: '29.97', drop_frame: 'true' };
         let savedGen = Object.assign({}, GEN_DEFAULTS);
         let noteTimer = null;
@@ -1764,7 +1811,8 @@ HTML_TEMPLATE = """
             let saved = null;
             try { saved = localStorage.getItem(NIC_KEY); } catch (e) {}
             if (isRemoteClient) {   // already connected: show the address this device is using
-                const mine = netInfo.choices.find(c => c.ip === window.location.hostname);
+                const mine = netInfo.choices.find(c => c.ip === window.location.hostname
+                    || (c.dns_name && c.dns_name === window.location.hostname));
                 if (mine) return mine;
             }
             return netInfo.choices.find(c => c.ip === saved)
@@ -1794,13 +1842,30 @@ HTML_TEMPLATE = """
             netInfo.choices.forEach(c => {
                 const opt = document.createElement('option');
                 opt.value = c.ip;
-                opt.textContent = (c.name ? c.name + ' \u2013 ' : '') + c.ip + (c.default ? ' (default)' : c.linklocal ? ' (no network)' : '');
+                opt.textContent = (c.name ? c.name + ' \u2013 ' : '') + c.ip
+                    + (c.tailscale ? ' (Tailscale, remote access)' : c.default ? ' (default)' : c.linklocal ? ' (no network)' : '');
                 sel.appendChild(opt);
             });
             sel.value = current.ip;
             sel.disabled = netInfo.choices.length < 2;
             urlEl.textContent = current.url;
             copyBtn.hidden = false;
+            const tsLine = document.getElementById('tsLine');
+            tsLine.hidden = !current.dns_name;
+            tsLine.textContent = current.dns_name ? 'Or by name: http://' + current.dns_name + ':' + netInfo.port : '';
+            const tsStatus = document.getElementById('tsStatus');
+            const ts = netInfo.tailscale || {};
+            const hasTsChoice = netInfo.choices.some(c => c.tailscale);
+            tsStatus.hidden = isRemoteClient;
+            if (ts.running) {
+                tsStatus.textContent = 'Tailscale: connected' + (ts.name ? ' as ' + ts.name : '') + ' (' + ts.ip + '). Pick it in Network adapter to get a QR code for devices outside this network.';
+            } else if (hasTsChoice) {
+                tsStatus.textContent = 'Tailscale: adapter found. Pick it in Network adapter to get a QR code for devices outside this network.';
+            } else if (ts.installed) {
+                tsStatus.textContent = 'Tailscale: installed, but not signed in or turned off on this computer.';
+            } else {
+                tsStatus.textContent = 'Tailscale: not found on this computer. To reach NavTime from outside this network without opening the router, install Tailscale here and on the other device (tailscale.com), sign in to the same account, then open this tab again.';
+            }
             if (netInfo.local_only) {
                 qrBox.hidden = true;
                 hint.textContent = 'NavTime is listening on this computer only (NAVA_HOST is set to a local address), so other devices cannot connect.';
@@ -1811,7 +1876,9 @@ HTML_TEMPLATE = """
                 qrBox.hidden = false;
                 img.onload = scheduleFit;
                 img.src = '/api/qr?ip=' + encodeURIComponent(current.ip) + '&t=' + Date.now();
-                hint.textContent = 'Scan with the iPhone or Android camera. The other device must be on the same network as this adapter. Other devices need the access token, which the QR code carries. Use a network you trust.';
+                hint.textContent = current.tailscale
+                    ? 'Remote access: the other device needs Tailscale running and signed in to the same account. Then scan this code or open the address, from any network. The access token is still required, and the QR code carries it.'
+                    : 'Scan with the iPhone or Android camera. The other device must be on the same network as this adapter. Other devices need the access token, which the QR code carries. Use a network you trust.';
             }
             scheduleFit();
         }
@@ -1982,8 +2049,28 @@ _shutdown_timer = None
 _shutdown_lock = threading.Lock()
 
 
+_LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+# A reverse proxy or tunnel running on this computer (Tailscale Serve or Funnel, Caddy, nginx,
+# Cloudflare Tunnel) reaches NavTime from 127.0.0.1 on behalf of someone else. These headers
+# give it away, so such a request is never trusted as "this computer".
+_PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP",
+                  "Forwarded", "CF-Connecting-IP", "Tailscale-User-Login")
+
+
 def is_local_request():
-    return request.remote_addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+    if request.remote_addr not in _LOOPBACK:
+        return False
+    return not any(h in request.headers for h in _PROXY_HEADERS)
+
+
+def client_ip():
+    """Address used to count failed sign-ins. Behind a proxy on this computer, the real
+    client is the first X-Forwarded-For entry; from anywhere else the header is ignored."""
+    if request.remote_addr in _LOOPBACK:
+        fwd = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        if fwd:
+            return fwd
+    return request.remote_addr
 
 # ---------------------------------------------------------------------------
 # Access token for remote devices
@@ -2070,13 +2157,13 @@ def _has_valid_cookie():
 
 
 def _client_locked():
-    n, until = _login_fails.get(request.remote_addr, (0, 0))
+    n, until = _login_fails.get(client_ip(), (0, 0))
     return until > time.time()
 
 
 def _token_ok(candidate):
     """Check a typed or scanned token, with a short lockout after repeated mistakes."""
-    ip = request.remote_addr
+    ip = client_ip()
     if _client_locked():
         return False
     if candidate and hmac.compare_digest(candidate.encode(), get_token().encode()):
@@ -2247,6 +2334,8 @@ def get_clock():
     return jsonify({
         "time": time.time() + state["clock_offset"],
         "ntp_ok": state["ntp_ok"],
+        "ntp_stratum": state["ntp_stratum"],
+        "ntp_note": state["ntp_note"],
         "sync_delay_ms": state["sync_delay_ms"],
         "utc_offset_s": datetime.datetime.now().astimezone().utcoffset().total_seconds(),
     })
@@ -2261,6 +2350,7 @@ def network_info():
         "local_only": all(c["loopback"] for c in choices),
         "qr_available": segno is not None,
         "choices": choices,
+        "tailscale": tailscale_status(),
     })
 
 
@@ -2309,6 +2399,10 @@ def start_generator():
 
     state["time_source"] = req_data.get("time_source", "pc")
     state["ntp_server"] = (str(req_data.get("ntp_server") or "").strip() or "pool.ntp.org")
+    try:
+        state["ntp_max_stratum"] = max(0, min(2, int(req_data.get("ntp_max_stratum", 0))))
+    except (TypeError, ValueError):
+        state["ntp_max_stratum"] = 0
     state["time_server_url"] = req_data.get("time_server_url", "")
     state["fps"] = float(req_data.get("fps", 30.0))
     state["drop_frame"] = bool(req_data.get("drop_frame", False))
@@ -2343,6 +2437,10 @@ def start_generator():
 
     _offset_history.clear()
     sync_external_clock()
+    if state["time_source"] == "ntp" and state["ntp_max_stratum"] and not state["ntp_ok"]:
+        # With a stratum limit set, NavTime never falls back to a server of a higher stratum
+        return jsonify({"error": (state["ntp_note"] or "The NTP server gave no reply within the stratum limit")
+                        + ". Choose another server, or set NTP Stratum to Any."}), 400
     state["manual_t0"] = time.time() + state["clock_offset"]
     state["run_id"] += 1
     state["running"] = True
@@ -2480,6 +2578,64 @@ def get_bind_addresses(host):
     return found
 
 
+# ---------------------------------------------------------------------------
+# Tailscale: reach NavTime from anywhere through the person's own private network
+# ---------------------------------------------------------------------------
+# Tailscale gives each device a private address in 100.64.0.0/10 and encrypts the traffic
+# between devices, so no router port needs opening. NavTime only has to listen on that adapter,
+# which it already does. This section finds the adapter, asks the Tailscale program (if it is
+# installed) for its name and sign-in state, and shows both in the Connect tab.
+TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
+_ts_cache = {"at": 0.0, "info": None}
+
+
+def is_tailscale_ip(ip):
+    try:
+        return ipaddress.ip_address(ip) in TAILSCALE_NET
+    except ValueError:
+        return False
+
+
+def _tailscale_cli():
+    found = shutil.which("tailscale")
+    if found:
+        return found
+    for path in (r"C:\Program Files\Tailscale\tailscale.exe",
+                 r"C:\Program Files (x86)\Tailscale\tailscale.exe",
+                 "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+                 "/usr/local/bin/tailscale", "/usr/bin/tailscale"):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def tailscale_status():
+    """{'installed', 'running', 'name', 'ip'} from `tailscale status --json`, cached for 20 s.
+    Every failure just means 'unknown': the adapter list still works without it."""
+    now = time.time()
+    if _ts_cache["info"] is not None and now - _ts_cache["at"] < 20:
+        return _ts_cache["info"]
+    info = {"installed": False, "running": False, "name": "", "ip": ""}
+    cli = _tailscale_cli()
+    if cli:
+        info["installed"] = True
+        try:
+            kw = {"creationflags": 0x08000000} if sys.platform == "win32" else {}   # no console window
+            out = subprocess.run([cli, "status", "--json"], capture_output=True, text=True,
+                                 timeout=3, **kw)
+            data = json.loads(out.stdout or "{}")
+            me = data.get("Self") or {}
+            ips = [i for i in (me.get("TailscaleIPs") or data.get("TailscaleIPs") or []) if is_tailscale_ip(i)]
+            info["running"] = data.get("BackendState") == "Running" and bool(ips)
+            if info["running"]:
+                info["ip"] = ips[0]
+                info["name"] = (me.get("DNSName") or "").rstrip(".")
+        except Exception:
+            pass
+    _ts_cache.update(at=now, info=info)
+    return info
+
+
 # Address the server is bound to and the port it ended up on (set in __main__)
 BIND_HOST = "0.0.0.0"
 SERVER_PORT = 5050
@@ -2499,24 +2655,34 @@ def network_choices():
         except Exception:
             up = {}
     default_ip = get_lan_ip()
+    ts = tailscale_status()
     choices = []
     for name, ip in get_bind_addresses(BIND_HOST):
         if up and name and up.get(name) is False:
             continue  # adapter is down or unplugged
+        is_ts = is_tailscale_ip(ip) or "tailscale" in name.lower()
         choices.append({
             "name": name,
             "ip": ip,
             "url": f"http://{ip}:{SERVER_PORT}",
-            "default": ip == default_ip,
+            "default": ip == default_ip and not is_ts,
             "loopback": ip.startswith("127."),
             "linklocal": ip.startswith("169.254."),
+            "tailscale": is_ts,
+            "dns_name": ts["name"] if is_ts and ts["ip"] == ip else "",
         })
+    if (ts["running"] and BIND_HOST in ("0.0.0.0", "")
+            and not any(c["ip"] == ts["ip"] for c in choices)):
+        # Tailscale is up but the adapter was not listed (for example without psutil)
+        choices.append({"name": "Tailscale", "ip": ts["ip"], "url": f"http://{ts['ip']}:{SERVER_PORT}",
+                        "default": False, "loopback": False, "linklocal": False,
+                        "tailscale": True, "dns_name": ts["name"]})
     usable = [c for c in choices if not c["loopback"]]
     if usable:
         choices = usable
-    choices.sort(key=lambda c: (not c["default"], c["linklocal"], c["loopback"]))
+    choices.sort(key=lambda c: (not c["default"], c["linklocal"], c["loopback"], not c["tailscale"]))
     if choices and not any(c["default"] for c in choices):
-        choices[0]["default"] = True
+        choices[0]["default"] = True   # for example a computer that only has Tailscale
     return choices
 
 
@@ -2602,6 +2768,11 @@ if __name__ == "__main__":
         print(f"   {label}http://{ip}:{port}")
     if host in ("0.0.0.0", ""):
         print(" Other devices on the same network can use any non-127 address above.")
+    for c in network_choices():
+        if c["tailscale"]:
+            print(f"\n Tailscale (remote access from anywhere): {c['url']}"
+                  + (f"  or  http://{c['dns_name']}:{port}" if c["dns_name"] else ""))
+            break
     if segno is not None and sys.stdout.isatty():
         try:
             best = next((c for c in network_choices() if c["default"]), None)
@@ -2626,4 +2797,9 @@ if __name__ == "__main__":
         print("Waitress is not installed; using Flask's development server.")
         app.run(host=host, port=port, debug=False)
     else:
-        serve(app, host=host, port=port, threads=4)
+        # Keep the X-Forwarded-* headers: waitress would delete them, and they are how NavTime
+        # tells a proxy or tunnel on this computer apart from the local window (is_local_request).
+        try:
+            serve(app, host=host, port=port, threads=4, clear_untrusted_proxy_headers=False)
+        except ValueError:   # a waitress version that does not know the option
+            serve(app, host=host, port=port, threads=4)
