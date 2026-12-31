@@ -48,7 +48,13 @@ jobs:
           if ! echo "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::Version must look like 1.2.0"; exit 1
           fi
-          sed -i -E "s/^APP_VERSION = \"[^\"]+\"/APP_VERSION = \"$V\"/" NavTime.py
+          V="$V" python - <<'PY'
+          import os, re
+          src = open("NavTime.py", encoding="utf-8").read()
+          src, n = re.subn(r'^APP_VERSION = "[^"]+"', 'APP_VERSION = "%s"' % os.environ["V"], src, count=1, flags=re.M)
+          assert n == 1, "APP_VERSION line not found"
+          open("NavTime.py", "w", encoding="utf-8").write(src)
+          PY
           grep -n '^APP_VERSION' NavTime.py
 
       - name: Read version from NavTime.py
@@ -100,12 +106,18 @@ jobs:
             sleep 1
           done
           if [ "$ok" = 1 ]; then
-            curl -fs -o /dev/null http://127.0.0.1:5099/favicon.ico
-            curl -fs http://127.0.0.1:5099/api/clock | grep -q time
-            curl -fs http://127.0.0.1:5099/api/network | grep -q choices
-            curl -fs "http://127.0.0.1:5099/api/qr?ip=127.0.0.1" | grep -q "<svg"
-            curl -fs http://127.0.0.1:5099/api/version | grep -q "${{ steps.ver.outputs.version }}"
-            curl -fs http://127.0.0.1:5099/ | grep -q "NavTime"
+            # Read each reply into a variable first: "curl | grep -q" can make curl fail with
+            # exit code 23 when grep stops reading early.
+            check() {  # check <url> <text that must appear in the reply>
+              body=$(curl -fs "$1") || { echo "::error::Request failed: $1"; ok=0; return; }
+              case "$body" in *"$2"*) ;; *) echo "::error::Unexpected reply from $1"; ok=0 ;; esac
+            }
+            curl -fs -o /dev/null http://127.0.0.1:5099/favicon.ico || ok=0
+            check http://127.0.0.1:5099/api/clock time
+            check http://127.0.0.1:5099/api/network choices
+            check "http://127.0.0.1:5099/api/qr?ip=127.0.0.1" "<svg"
+            check http://127.0.0.1:5099/api/version "${{ steps.ver.outputs.version }}"
+            check http://127.0.0.1:5099/ NavTime
           fi
           kill "$PID" 2>/dev/null || true
           [ "$ok" = 1 ] || { echo "::error::App did not start"; exit 1; }
@@ -148,7 +160,13 @@ jobs:
           if ! echo "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::Version must look like 1.2.0"; exit 1
           fi
-          sed -i -E "s/^APP_VERSION = \"[^\"]+\"/APP_VERSION = \"$V\"/" NavTime.py
+          V="$V" python3 - <<'PY'
+          import os, re
+          src = open("NavTime.py", encoding="utf-8").read()
+          src, n = re.subn(r'^APP_VERSION = "[^"]+"', 'APP_VERSION = "%s"' % os.environ["V"], src, count=1, flags=re.M)
+          assert n == 1, "APP_VERSION line not found"
+          open("NavTime.py", "w", encoding="utf-8").write(src)
+          PY
           grep -n '^APP_VERSION' NavTime.py
 
       - name: Read version from NavTime.py
