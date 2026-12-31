@@ -1,6 +1,7 @@
 import datetime
 import io
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -626,6 +627,7 @@ HTML_TEMPLATE = """
             <div class="actions">
                 <button type="button" id="startBtn" onclick="startGenerator()">Start Generator</button>
                 <button type="button" id="stopBtn" onclick="stopGenerator()">Stop</button>
+                <button type="button" class="ghost-btn" id="resetTcBtn" onclick="resetTimecode()" hidden>Reset</button>
             </div>
         </form>
 
@@ -742,6 +744,8 @@ HTML_TEMPLATE = """
         let followSig = '';          // which run / settings of the server we joined
         let followT0 = 0;
         let joining = false;
+        let reportTimer = null;      // the device playing the timecode reports it to the server
+        let holdDisplay = false;     // a device that stopped following keeps its last timecode on screen
         let serverZoneSec = null;    // the server computer's UTC offset, from /api/clock
 
         let ltcLevel = 1.0;
@@ -1126,12 +1130,20 @@ HTML_TEMPLATE = """
 
             scriptNode.connect(audioCtx.destination);
             browserRunning = true;
+            if (!join) {
+                reportTimer = setInterval(() => {
+                    fetch('/api/report', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ timecode: document.getElementById('tcDisplay').textContent }) }).catch(() => {});
+                }, 500);
+            }
         }
 
         function stopBrowserAudio(keepCtx) {
             browserRunning = false;
             clearInterval(clockTimer);
             clockTimer = null;
+            clearInterval(reportTimer);
+            reportTimer = null;
             if (scriptNode) {
                 scriptNode.disconnect();
                 scriptNode = null;
@@ -1226,6 +1238,7 @@ HTML_TEMPLATE = """
             }
             followIntent = false;
             followingServer = false;
+            holdDisplay = false;
             stopBrowserAudio(true);
 
             const res = await fetch('/api/start', {
@@ -1261,15 +1274,19 @@ HTML_TEMPLATE = """
         }
 
         async function stopGenerator() {
+            const wasPlaying = browserRunning;   // this device was playing the timecode
             stopBrowserAudio();
             if (followIntent || followingServer) {
                 // This device only follows: stopping it leaves the server's generator running
                 followIntent = false;
                 followingServer = false;
+                holdDisplay = true;     // keep the last timecode on screen while the server runs on
                 updateStateUI(await (await fetch('/api/status', { cache: 'no-store' })).json());
                 return;
             }
-            const res = await fetch('/api/stop', { method: 'POST' });
+            const tc = wasPlaying ? document.getElementById('tcDisplay').textContent : null;
+            const res = await fetch('/api/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                    body: JSON.stringify({ timecode: tc }) });
             const result = await res.json();
             updateStateUI(result);
         }
@@ -1327,19 +1344,40 @@ HTML_TEMPLATE = """
             }
         }
 
-        // While nothing is running and the time source is Manual Start Time, the display
-        // shows the start time that was saved, ready for the generator to start from it.
-        function showIdleTimecode(st) {
-            let text = st ? st.current_timecode : null;
-            const idle = !st || (!st.running && !followIntent);
-            if (idle && savedGen.time_source === 'manual') {
-                text = normalizeTimecode(savedGen.manual_start);
-                const f = parseFloat(savedGen.fps);
-                if (savedGen.drop_frame === 'true' && Math.abs(f - 29.97) < 0.01) {
-                    text = text.replace(/:(\\d\\d)$/, ';$1');
-                }
+        // The window shows the timecode the server holds: the running value, and after Stop the
+        // value where it stopped. In Manual Start Time, Reset (or Save and Apply while stopped)
+        // sets it back to the start time.
+        function startTimecodeText() {
+            let text = normalizeTimecode(savedGen.manual_start);
+            const f = parseFloat(savedGen.fps);
+            if (savedGen.drop_frame === 'true' && Math.abs(f - 29.97) < 0.01) {
+                text = text.replace(/:(\\d\\d)$/, ';$1');
             }
-            if (text) document.getElementById('tcDisplay').textContent = text;
+            return text;
+        }
+
+        async function postTimecode(text) {
+            try {
+                await fetch('/api/timecode', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                               body: JSON.stringify({ timecode: text }) });
+            } catch (e) {}
+            document.getElementById('tcDisplay').textContent = text;
+        }
+
+        async function resetTimecode() {
+            if (savedGen.time_source === 'manual') await postTimecode(startTimecodeText());
+        }
+
+        function showIdleTimecode(st) {
+            if (holdDisplay && st && st.running) return;
+            holdDisplay = false;
+            if (st && st.current_timecode) document.getElementById('tcDisplay').textContent = st.current_timecode;
+        }
+
+        // Reset is offered while stopped in Manual Start Time
+        function updateResetButton(st) {
+            const idle = !!st && !st.running && !browserRunning && !followIntent;
+            document.getElementById('resetTcBtn').hidden = !(idle && savedGen.time_source === 'manual');
         }
 
         async function pollStatus() {
@@ -1351,6 +1389,7 @@ HTML_TEMPLATE = """
                 updateSummary();
                 updateStateUI(st);
                 if (!browserRunning) showIdleTimecode(st);
+                updateResetButton(st);
                 updateLockInfo(st);
             } catch (e) {}
         }
@@ -1471,6 +1510,8 @@ HTML_TEMPLATE = """
             } else if (st && st.running) {
                 showNote('Settings saved. Another device is generating, so apply them on that device.');
             } else {
+                // Stopped: in Manual Start Time the window goes to the start time that was entered
+                if (v.time_source === 'manual') await postTimecode(startTimecodeText());
                 showNote('Settings saved and applied.');
             }
         }
@@ -1667,6 +1708,12 @@ HTML_TEMPLATE = """
         });
         fitToWindow();
         loadDevices();
+        // A fresh server in Manual Start Time: show the saved start time, not 00:00:00:00
+        fetch('/api/status', { cache: 'no-store' }).then(r => r.json()).then(st => {
+            if (!st.running && savedGen.time_source === 'manual' && st.current_timecode === '00:00:00:00') {
+                postTimecode(startTimecodeText());
+            }
+        }).catch(() => {});
         setInterval(pollStatus, 250);
     </script>
 </body>
@@ -1834,6 +1881,9 @@ def start_generator():
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         state["manual_start_sod"] = start_frame / real_fps(state["fps"])
+        h, m, sec, fr = frame_to_timecode(start_frame, nominal, drop)
+        # The display shows the start time from the moment Start is pressed
+        state["current_timecode"] = f"{h:02d}:{m:02d}:{sec:02d}{';' if drop else ':'}{fr:02d}"
 
     if restart and state["running"]:
         # Stop the running audio thread, then start again with the new settings
@@ -1875,10 +1925,39 @@ def set_anchor():
     return jsonify({"ok": True})
 
 
+TIMECODE_RE = re.compile(r"^\d\d:\d\d:\d\d[:;]\d\d$")
+
+
 @app.route("/api/stop", methods=["POST"])
 def stop_generator():
     state["running"] = False
+    # A device that was playing the timecode reports where it stopped, so the display stays there
+    tc = str((request.get_json(silent=True) or {}).get("timecode", ""))
+    if TIMECODE_RE.match(tc):
+        state["current_timecode"] = tc
     return jsonify(state)
+
+
+@app.route("/api/report", methods=["POST"])
+def report_timecode():
+    """The device playing the timecode in its browser reports it, so the server's own record
+    (shown by devices that are not playing, and held after Stop) stays current."""
+    tc = str((request.get_json(silent=True) or {}).get("timecode", ""))
+    if state["running"] and state["audio_device"] == "browser" and TIMECODE_RE.match(tc):
+        state["current_timecode"] = tc
+    return jsonify({"ok": True})
+
+
+@app.route("/api/timecode", methods=["POST"])
+def set_timecode():
+    """Sets the timecode shown while stopped (the Reset button, and Save and Apply)."""
+    tc = str((request.get_json(silent=True) or {}).get("timecode", ""))
+    if state["running"]:
+        return jsonify({"error": "The generator is running"}), 409
+    if not TIMECODE_RE.match(tc):
+        return jsonify({"error": "Timecode must look like HH:MM:SS:FF"}), 400
+    state["current_timecode"] = tc
+    return jsonify({"ok": True})
 
 
 def port_is_free(host, port):
