@@ -1,5 +1,8 @@
 import datetime
+import hashlib
+import hmac
 import io
+import secrets
 import os
 import re
 import shutil
@@ -9,7 +12,7 @@ import sys
 import threading
 import time
 import webbrowser
-from flask import Flask, Response, jsonify, render_template_string, request, send_from_directory
+from flask import Flask, Response, jsonify, make_response, redirect, render_template_string, request, send_from_directory
 import numpy as np
 import ntplib
 import requests
@@ -497,6 +500,7 @@ HTML_TEMPLATE = """
         /* Connect tab */
         #panelConnect { display: grid; gap: 1rem; justify-items: center; }
         #panelConnect .form-group { width: 100%; }
+        #token_input { flex: 1; min-width: 0; }
         .qr-box { background: #fff; border-radius: 0.6rem; padding: 0.3rem; width: min(100%, 15rem); aspect-ratio: 1; display: flex; }
         .qr-box img { width: 100%; height: 100%; display: block; }
         .url-row { display: flex; gap: 0.6rem; align-items: center; width: 100%; }
@@ -506,6 +510,17 @@ HTML_TEMPLATE = """
     </style>
     <script>
         // Interface settings (size + theme). Applied here, before first paint, to avoid a flash.
+        // A remote device whose token was changed (or never accepted) goes back to the sign-in page.
+        (function () {
+            const f = window.fetch;
+            window.fetch = function () {
+                return f.apply(this, arguments).then(r => {
+                    if (r.status === 401) location.reload();
+                    return r;
+                });
+            };
+        })();
+
         const THEMES = {
             midnight: { name: 'Midnight', scheme: 'dark', vars: {
                 'bg': '#0f172a', 'card': '#1e293b', 'card-border': 'transparent', 'text': '#f8fafc', 'muted': '#cbd5e1',
@@ -719,6 +734,15 @@ HTML_TEMPLATE = """
             <div class="form-group">
                 <label for="nic_select">Network adapter</label>
                 <select id="nic_select" aria-describedby="connHint"></select>
+            </div>
+            <div class="form-group" id="tokenGroup">
+                <label for="token_input">Access token for other devices</label>
+                <div class="url-row">
+                    <input id="token_input" type="text" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="tokenHint" style="font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:.1em">
+                    <button type="button" class="ghost-btn" id="tokenSaveBtn">Save</button>
+                    <button type="button" class="ghost-btn" id="tokenNewBtn">New</button>
+                </div>
+                <p class="hint" id="tokenHint">6 to 32 letters and digits. The QR code already contains it.</p>
             </div>
             <div class="qr-box" id="qrBox" hidden><img id="qrImg" alt="QR code with the NavTime address"></div>
             <div class="url-row">
@@ -1560,6 +1584,7 @@ HTML_TEMPLATE = """
             const copyBtn = document.getElementById('copyUrlBtn');
             sel.innerHTML = '';
             sel.closest('.form-group').hidden = isRemoteClient;   // the adapter is chosen on the server computer
+            document.getElementById('tokenGroup').hidden = isRemoteClient;   // only the server computer shows or changes the token
             if (!netInfo || !netInfo.choices.length) {
                 sel.disabled = true;
                 qrBox.hidden = true; copyBtn.hidden = true;
@@ -1588,13 +1613,34 @@ HTML_TEMPLATE = """
             } else {
                 qrBox.hidden = false;
                 img.onload = scheduleFit;
-                img.src = '/api/qr?ip=' + encodeURIComponent(current.ip);
-                hint.textContent = 'Scan with the iPhone or Android camera. The other device must be on the same network as this adapter. There is no password, so use a network you trust.';
+                img.src = '/api/qr?ip=' + encodeURIComponent(current.ip) + '&t=' + Date.now();
+                hint.textContent = 'Scan with the iPhone or Android camera. The other device must be on the same network as this adapter. Other devices need the access token, which the QR code carries. Use a network you trust.';
             }
             scheduleFit();
         }
 
+        async function loadToken() {
+            if (isRemoteClient) return;
+            try {
+                const r = await (await fetch('/api/token', { cache: 'no-store' })).json();
+                document.getElementById('token_input').value = r.token || '';
+            } catch (e) {}
+        }
+
+        async function sendToken(body) {
+            const hint = document.getElementById('tokenHint');
+            try {
+                const res = await fetch('/api/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                const r = await res.json();
+                if (!res.ok) { hint.textContent = r.error || 'Could not change the token.'; return; }
+                document.getElementById('token_input').value = r.token;
+                hint.textContent = 'Saved. Devices already signed in must sign in again. The QR code has the new token.';
+                renderConnect();
+            } catch (e) { hint.textContent = 'Could not change the token.'; }
+        }
+
         async function loadNetwork() {
+            loadToken();
             try {
                 const res = await fetch('/api/network', { cache: 'no-store' });
                 netInfo = await res.json();
@@ -1626,6 +1672,15 @@ HTML_TEMPLATE = """
         }
 
         function initConnectUI() {
+            document.getElementById('tokenSaveBtn').addEventListener('click', () => {
+                const v = document.getElementById('token_input').value.trim();
+                if (!/^[A-Za-z0-9]{6,32}$/.test(v)) {
+                    document.getElementById('tokenHint').textContent = 'The token must be 6 to 32 letters and digits, with no spaces or symbols.';
+                    return;
+                }
+                sendToken({ token: v });
+            });
+            document.getElementById('tokenNewBtn').addEventListener('click', () => sendToken({ generate: true }));
             document.getElementById('nic_select').addEventListener('change', (e) => {
                 try { localStorage.setItem(NIC_KEY, e.target.value); } catch (err) {}
                 renderConnect();
@@ -1731,6 +1786,194 @@ _shutdown_lock = threading.Lock()
 def is_local_request():
     return request.remote_addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
+# ---------------------------------------------------------------------------
+# Access token for remote devices
+# ---------------------------------------------------------------------------
+# The computer running NavTime never needs it. Any other device must present the token:
+# the QR code carries it, or the person types it on the login page. The token is 6 to 32
+# letters and digits, kept in a small file in the user's settings folder.
+TOKEN_RE = re.compile(r"^[A-Za-z0-9]{6,32}$")
+TOKEN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+COOKIE_NAME = "navtime_auth"
+_token_lock = threading.Lock()
+_access_token = None
+_login_fails = {}      # ip -> (count, locked_until)
+
+
+def _config_dir():
+    if sys.platform.startswith("win"):
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    elif sys.platform == "darwin":
+        base = os.path.expanduser("~/Library/Application Support")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, APP_NAME)
+
+
+def _token_path():
+    return os.path.join(_config_dir(), "token.txt")
+
+
+def _new_token(n=8):
+    return "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(n))
+
+
+def _save_token(tok):
+    try:
+        os.makedirs(_config_dir(), exist_ok=True)
+        with open(_token_path(), "w", encoding="utf-8") as f:
+            f.write(tok)
+        try:
+            os.chmod(_token_path(), 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass   # the token still works for this run
+
+
+def get_token():
+    """The current access token: NAVA_TOKEN, else the saved one, else a new random one."""
+    global _access_token
+    with _token_lock:
+        if _access_token is None:
+            env = os.environ.get("NAVA_TOKEN", "")
+            tok = env if TOKEN_RE.match(env) else None
+            if env and not tok:
+                print(" NAVA_TOKEN ignored: it must be 6 to 32 letters and digits.")
+            if tok is None:
+                try:
+                    with open(_token_path(), encoding="utf-8") as f:
+                        saved = f.read().strip()
+                    tok = saved if TOKEN_RE.match(saved) else None
+                except OSError:
+                    tok = None
+            if tok is None:
+                tok = _new_token()
+                _save_token(tok)
+            _access_token = tok
+        return _access_token
+
+
+def set_token(tok):
+    global _access_token
+    with _token_lock:
+        _access_token = tok
+    _save_token(tok)
+
+
+def _cookie_value():
+    return hashlib.sha256(("navtime-session|" + get_token()).encode()).hexdigest()
+
+
+def _has_valid_cookie():
+    got = request.cookies.get(COOKIE_NAME, "")
+    return hmac.compare_digest(got.encode(), _cookie_value().encode())
+
+
+def _client_locked():
+    n, until = _login_fails.get(request.remote_addr, (0, 0))
+    return until > time.time()
+
+
+def _token_ok(candidate):
+    """Check a typed or scanned token, with a short lockout after repeated mistakes."""
+    ip = request.remote_addr
+    if _client_locked():
+        return False
+    if candidate and hmac.compare_digest(candidate.encode(), get_token().encode()):
+        _login_fails.pop(ip, None)
+        return True
+    n, _ = _login_fails.get(ip, (0, 0))
+    n += 1
+    _login_fails[ip] = (n, time.time() + 60 if n >= 5 else 0)
+    if n >= 5:
+        _login_fails[ip] = (0, time.time() + 60)
+    return False
+
+
+def _grant(resp):
+    resp.set_cookie(COOKIE_NAME, _cookie_value(), max_age=60 * 60 * 24 * 30,
+                    httponly=True, samesite="Lax")
+    return resp
+
+
+LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ app_name }} - sign in</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f172a;color:#f8fafc;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+form{width:min(92vw,22rem);background:#1e293b;border-radius:1rem;padding:1.6rem;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+h1{margin:0 0 .3rem;font-size:1.4rem;color:#38bdf8}
+p{margin:.2rem 0 1rem;color:#cbd5e1;font-size:.95rem}
+input{width:100%;box-sizing:border-box;padding:.8rem;font-size:1.3rem;letter-spacing:.15em;text-align:center;border-radius:.6rem;border:1px solid #475569;background:#0f172a;color:#f8fafc}
+button{width:100%;margin-top:.9rem;padding:.8rem;font-size:1.05rem;font-weight:700;border:0;border-radius:.6rem;background:#22c55e;color:#fff}
+.err{color:#fca5a5;margin:.7rem 0 0;font-size:.95rem}
+</style></head><body>
+<form method="post" action="/login">
+<h1>{{ app_name }}</h1>
+<p>Enter the access token shown on the Connect tab of the computer running {{ app_name }}.</p>
+<input name="token" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" minlength="6" maxlength="32" pattern="[A-Za-z0-9]{6,32}" inputmode="text" autofocus required>
+<button type="submit">Sign in</button>
+{% if error %}<div class="err" role="alert">{{ error }}</div>{% endif %}
+</form></body></html>"""
+
+
+def login_page(error=None, status=200):
+    html = render_template_string(LOGIN_PAGE, app_name=APP_NAME, error=error)
+    return Response(html, status=status, mimetype="text/html", headers={"Cache-Control": "no-store"})
+
+
+@app.before_request
+def require_token():
+    """Other devices must sign in. The computer running NavTime is always trusted."""
+    if is_local_request():
+        return None
+    path = request.path
+    if path in ("/login", "/favicon.ico") or path.startswith("/assets/"):
+        return None
+    if _has_valid_cookie():
+        return None
+    # The QR code opens /?token=XXXXXX: accept it once, set the cookie and tidy the address.
+    cand = request.args.get("token")
+    if request.method == "GET" and path == "/" and cand is not None:
+        if _token_ok(cand):
+            return _grant(redirect("/"))
+        return login_page("That token was not accepted." if not _client_locked()
+                          else "Too many tries. Wait a minute and try again.", 401)
+    if path.startswith("/api/"):
+        return jsonify({"error": "Sign in required"}), 401
+    return login_page(status=401)
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if is_local_request():
+        return redirect("/")
+    if request.method == "POST":
+        if _token_ok((request.form.get("token") or "").strip()):
+            return _grant(redirect("/", code=303))
+        return login_page("Too many tries. Wait a minute and try again." if _client_locked()
+                          else "That token was not accepted.", 401)
+    return login_page()
+
+
+@app.route("/api/token", methods=["GET", "POST"])
+def access_token():
+    """Show or change the access token. Only the computer running NavTime may do this."""
+    if not is_local_request():
+        return jsonify({"error": "Only the computer running NavTime can change the token"}), 403
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        if data.get("generate"):
+            set_token(_new_token())
+        else:
+            tok = str(data.get("token", "")).strip()
+            if not TOKEN_RE.match(tok):
+                return jsonify({"error": "The token must be 6 to 32 letters and digits, with no spaces or symbols."}), 400
+            set_token(tok)
+    return jsonify({"token": get_token()})
+
 
 def cancel_shutdown():
     global _shutdown_timer
@@ -1831,7 +2074,7 @@ def network_qr():
     if ip not in {c["ip"] for c in network_choices()}:
         return jsonify({"error": "Not an address of this computer"}), 404
     buf = io.BytesIO()
-    segno.make(f"http://{ip}:{SERVER_PORT}", error="m").save(
+    segno.make(f"http://{ip}:{SERVER_PORT}/?token={get_token()}", error="m").save(
         buf, kind="svg", scale=8, border=3, dark="#000000", light="#ffffff", xmldecl=False)
     return Response(buf.getvalue(), mimetype="image/svg+xml",
                     headers={"Cache-Control": "no-store"})
@@ -2164,10 +2407,11 @@ if __name__ == "__main__":
             best = next((c for c in network_choices() if c["default"]), None)
             if best and not best["loopback"]:
                 print(f"\n Scan with a phone camera to open {best['url']}\n")
-                segno.make(best["url"], error="m").terminal(compact=True, border=2)
+                segno.make(f"{best['url']}/?token={get_token()}", error="m").terminal(compact=True, border=2)
                 print()
         except Exception:
             pass
+    print(f" Access token for other devices: {get_token()}")
     print(" Close this window (or press Ctrl+C) to quit.")
     print("=" * 56)
 
