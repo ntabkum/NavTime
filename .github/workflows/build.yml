@@ -3,8 +3,15 @@ name: Build and release NavTime
 on:
   push:
     tags: ["v*.*.*"]
+    branches: [main, master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 1.2.0 (leave empty to use APP_VERSION in NavTime.py)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -33,6 +40,19 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
 
+      - name: Apply version entered at run time
+        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          V="${INPUT_VERSION#v}"
+          if ! echo "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Version must look like 1.2.0"; exit 1
+          fi
+          sed -i -E "s/^APP_VERSION = \"[^\"]+\"/APP_VERSION = \"$V\"/" NavTime.py
+          grep -n '^APP_VERSION' NavTime.py
+
       - name: Read version from NavTime.py
         id: ver
         shell: bash
@@ -40,6 +60,10 @@ jobs:
           VERSION=$(python -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('NavTime.py').read()).group(1))")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Building NavTime $VERSION"
+
+      - name: Generate Windows file properties from the version
+        shell: bash
+        run: python make_version_info.py
 
       - name: Check tag matches version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -82,6 +106,7 @@ jobs:
             curl -fs http://127.0.0.1:5099/api/clock | grep -q time
             curl -fs http://127.0.0.1:5099/api/network | grep -q choices
             curl -fs "http://127.0.0.1:5099/api/qr?ip=127.0.0.1" | grep -q "<svg"
+            curl -fs http://127.0.0.1:5099/api/version | grep -q "${{ steps.ver.outputs.version }}"
             curl -fs http://127.0.0.1:5099/ | grep -q "NavTime"
           fi
           kill "$PID" 2>/dev/null || true
@@ -109,13 +134,26 @@ jobs:
   release:
     name: Publish GitHub release
     needs: build
-    # Tag pushes and manual runs publish; pull requests only build and test
+    # Tag pushes, pushes to main and manual runs publish; pull requests only build and test
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v6
+
+      - name: Apply version entered at run time
+        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          V="${INPUT_VERSION#v}"
+          if ! echo "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Version must look like 1.2.0"; exit 1
+          fi
+          sed -i -E "s/^APP_VERSION = \"[^\"]+\"/APP_VERSION = \"$V\"/" NavTime.py
+          grep -n '^APP_VERSION' NavTime.py
 
       - name: Read version from NavTime.py
         id: ver
@@ -134,7 +172,7 @@ jobs:
           sha256sum *.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      # A tag push publishes that tag. A manual run publishes v<APP_VERSION> from the
+      # A tag push publishes that tag. A push to main or a manual run publishes v<APP_VERSION> from the
       # commit it ran on, creating the tag if needed and replacing the files if the
       # release already exists.
       - uses: softprops/action-gh-release@v3
