@@ -668,8 +668,16 @@ HTML_TEMPLATE = """
             </div>
 
             <div class="form-group conditional" id="ntpField">
-                <label>NTP Server Address</label>
-                <input type="text" id="ntp_server" name="ntp_server" value="pool.ntp.org">
+                <label for="ntp_preset">NTP Server</label>
+                <select id="ntp_preset" aria-describedby="ntpHint">
+                    <option value="pool.ntp.org">pool.ntp.org (worldwide pool)</option>
+                    <option value="time.nist.gov">time.nist.gov (NIST, USA)</option>
+                    <option value="time.windows.com">time.windows.com (Microsoft)</option>
+                    <option value="time.apple.com">time.apple.com (Apple)</option>
+                    <option value="__custom__">Other (type an address)...</option>
+                </select>
+                <input type="text" id="ntp_server" name="ntp_server" value="pool.ntp.org" autocomplete="off" autocapitalize="none" spellcheck="false" style="margin-top:0.5rem">
+                <p class="hint" id="ntpHint"></p>
             </div>
 
             <div class="form-group conditional" id="tzField">
@@ -1428,6 +1436,25 @@ HTML_TEMPLATE = """
         let savedGen = Object.assign({}, GEN_DEFAULTS);
         let noteTimer = null;
 
+        // The four listed servers are fixed. "Other" unlocks the address box for any server.
+        const NTP_PRESETS = ['pool.ntp.org', 'time.nist.gov', 'time.windows.com', 'time.apple.com'];
+
+        function syncNtpPreset(fromPreset) {
+            const sel = document.getElementById('ntp_preset');
+            const box = document.getElementById('ntp_server');
+            const hint = document.getElementById('ntpHint');
+            if (fromPreset) {
+                if (sel.value !== '__custom__') box.value = sel.value;
+                else { box.readOnly = false; box.focus(); }
+            } else {
+                sel.value = NTP_PRESETS.includes(box.value.trim().toLowerCase()) ? box.value.trim().toLowerCase() : '__custom__';
+            }
+            const custom = sel.value === '__custom__';
+            box.readOnly = !custom;
+            box.style.opacity = custom ? '' : '0.7';
+            hint.textContent = custom ? 'Type the address of any NTP server.' : 'Choose "Other" to type a different server.';
+        }
+
         function readGenFields() {
             const v = {};
             GEN_FIELDS.forEach(f => { v[f] = document.getElementById(f).value; });
@@ -1440,8 +1467,11 @@ HTML_TEMPLATE = """
                 el.value = v[f];
                 if (el.tagName === 'SELECT' && el.selectedIndex < 0) el.value = GEN_DEFAULTS[f];
             });
+            syncNtpPreset(false);
             toggleSourceFields();
         }
+
+        document.getElementById('ntp_preset').addEventListener('change', () => syncNtpPreset(true));
 
         function loadGenSettings() {
             try {
@@ -2108,7 +2138,7 @@ def start_generator():
         }), 500
 
     state["time_source"] = req_data.get("time_source", "pc")
-    state["ntp_server"] = req_data.get("ntp_server", "pool.ntp.org")
+    state["ntp_server"] = (str(req_data.get("ntp_server") or "").strip() or "pool.ntp.org")
     state["time_server_url"] = req_data.get("time_server_url", "")
     state["fps"] = float(req_data.get("fps", 30.0))
     state["drop_frame"] = bool(req_data.get("drop_frame", False))
