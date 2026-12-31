@@ -425,6 +425,7 @@ HTML_TEMPLATE = """
         .wide-layout .tc-display { margin-bottom: 0; }
         .lockinfo { text-align: center; font-size: 0.85rem; color: var(--muted); margin: -0.9rem 0 1.2rem; font-variant-numeric: tabular-nums; }
         .wide-layout .lockinfo { margin: 0.7rem 0 0; }
+        h1 .ver { font-size: 0.75rem; font-weight: 600; color: var(--muted, #8a93a6); border: 1px solid currentColor; border-radius: 999px; padding: 0.1rem 0.55rem; align-self: flex-end; margin-bottom: 0.25rem; opacity: 0.8; }
         h1 { font-size: 1.6rem; margin: 0 0 1.2rem; color: var(--accent); text-align: center; display: flex; align-items: center; justify-content: center; gap: 0.7rem; }
         .logo { width: 2.8rem; height: 2.8rem; flex: none; }
         /* Logo animates only while the generator is running */
@@ -581,6 +582,7 @@ HTML_TEMPLATE = """
                 <circle class="blip" cx="32" cy="15" r="2" fill="var(--disp-text)"/>
             </svg>
             <span>{{ app_name }}</span>
+            <span class="ver" title="NavTime version">v{{ app_version }}</span>
         </h1>
         
         <div style="text-align: center;">
@@ -1754,7 +1756,7 @@ def hard_exit():
 def index():
     if is_local_request():
         cancel_shutdown()
-    return render_template_string(HTML_TEMPLATE, tz_options=TZ_OPTIONS, app_name=APP_NAME)
+    return render_template_string(HTML_TEMPLATE, tz_options=TZ_OPTIONS, app_name=APP_NAME, app_version=APP_VERSION)
 
 
 @app.route("/favicon.ico")
@@ -1833,6 +1835,11 @@ def network_qr():
         buf, kind="svg", scale=8, border=3, dark="#000000", light="#ffffff", xmldecl=False)
     return Response(buf.getvalue(), mimetype="image/svg+xml",
                     headers={"Cache-Control": "no-store"})
+
+
+@app.route("/api/version")
+def get_version():
+    return jsonify({"name": APP_NAME, "version": APP_VERSION})
 
 
 @app.route("/api/status")

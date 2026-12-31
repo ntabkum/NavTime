@@ -4,12 +4,14 @@ VSVersionInfo(
   kids=[
     StringFileInfo([StringTable('040904B0', [
       StringStruct('CompanyName', 'NavTime'),
-      StringStruct('FileDescription', 'NavTime SMPTE Timecode Generator'),
+      StringStruct('FileDescription', 'NavTime 1.1.0 - SMPTE Timecode Generator'),
       StringStruct('FileVersion', '1.1.0.0'),
       StringStruct('InternalName', 'NavTime'),
+      StringStruct('LegalCopyright', 'Copyright (c) NavTime'),
       StringStruct('OriginalFilename', 'NavTime.exe'),
       StringStruct('ProductName', 'NavTime'),
-      StringStruct('ProductVersion', '1.1.0.0')])]),
+      StringStruct('ProductVersion', '1.1.0.0'),
+      StringStruct('Comments', 'LTC timecode generator, version 1.1.0')])]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]
 )
