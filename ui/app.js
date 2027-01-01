@@ -40,6 +40,7 @@
         let lastWidth = 0;
         let lastFitKey = '';      // window size at the last layout decision
         let redecide = true;      // force a new stacked / side-by-side decision
+        let lastAppliedKey = '';  // what the current scale was computed for
 
         function fitToWindow() {
             fitQueued = false;
@@ -69,6 +70,12 @@
                 refreshSettingsUI();
             }
             const wantWide = choice === 'landscape';
+
+            // The scale is a function of the window, the Layout and the Interface Size, nothing else.
+            // Opening a tab, changing the time source or any other change of content never refits,
+            // so the size cannot drift from one tab to the next.
+            const appliedKey = [width, height, choice, uiSettings.size, minFont].join('|');
+            if (!decide && appliedKey === lastAppliedKey) return;
 
             const fits = (px) => {
                 root.style.fontSize = px + 'px';
@@ -124,14 +131,22 @@
             box.classList.toggle('wide-layout', best.wide);
             // Interface Size is a fraction of the best fit
             const scaled = best.size * (Number(uiSettings.size) / 100);
-            root.style.fontSize = Math.max(minFont, scaled) + 'px';
+            let px = Math.max(minFont, scaled);
+            // Check the result for real: a scroll bar that appeared, or a font that measured differently,
+            // must not leave the card running off the window
+            for (let guard = 0; guard < 20 && px > minFont && !fits(px); guard++) px = Math.max(minFont, px * 0.97);
+            root.style.fontSize = px + 'px';
+            lastAppliedKey = appliedKey;
         }
 
         function scheduleFit() {
             if (fitQueued) return;
             fitQueued = true;
             requestAnimationFrame(fitToWindow);
+            // A window that is hidden or being moved can hold back animation frames: do not wait for one
+            setTimeout(() => { if (fitQueued) fitToWindow(); }, 300);
         }
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { redecide = true; scheduleFit(); });
 
         window.addEventListener('resize', () => {
             // An on-screen keyboard only changes the height: don't shrink while typing
