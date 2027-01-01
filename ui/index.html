@@ -73,7 +73,7 @@
 
             <div class="form-group">
                 <label>Time Offset (Seconds)</label>
-                <input type="number" step="0.1" id="offset_seconds" name="offset_seconds" value="0">
+                <input type="number" step="0.001" id="offset_seconds" name="offset_seconds" value="0" inputmode="decimal">
             </div>
 
             <div class="actions">
@@ -84,7 +84,7 @@
         </form>
 
         <div id="panelSettings" role="tabpanel" aria-labelledby="tabSetBtn" class="tab-off" inert>
-            <section>
+            <section id="timecodeSection">
                 <h2>Timecode</h2>
                 <div class="settings-grid">
             <div class="form-group">

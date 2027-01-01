@@ -32,7 +32,7 @@
         // at which each one fits the window, and keeps whichever comes out bigger.
         const LAYOUTS = [
             { wide: false, minWidthRem: 23 },
-            { wide: true,  minWidthRem: 46 }
+            { wide: true,  minWidthRem: 56 }
         ];
         const MAX_FONT = 48;
         let fitQueued = false;
@@ -65,34 +65,49 @@
                 return needed <= height && root.scrollWidth <= width;
             };
 
-            const results = [];
-            LAYOUTS.forEach(layout => {
-                if (!decide && layout.wide !== currentWide) return;
-                const limit = Math.min(MAX_FONT, width / layout.minWidthRem);
-                if (layout.wide && limit < minFont) return;
-                box.classList.toggle('wide-layout', layout.wide);
-                let lo = minFont;
-                let hi = Math.max(minFont, limit);
-                if (fits(hi)) {
-                    lo = hi;
-                } else {
-                    for (let i = 0; i < 9; i++) {
-                        const mid = (lo + hi) / 2;
-                        if (fits(mid)) lo = mid; else hi = mid;
+            // Tries both layouts with the Settings and Connect area at full height or, for small
+            // windows, shrunk to the Generator tab (those two then scroll inside it)
+            const pick = (compact) => {
+                box.classList.toggle('compact-panels', compact);
+                const results = [];
+                LAYOUTS.forEach(layout => {
+                    if (!decide && layout.wide !== currentWide) return;
+                    const limit = Math.min(MAX_FONT, width / layout.minWidthRem);
+                    if (layout.wide && limit < minFont) return;
+                    box.classList.toggle('wide-layout', layout.wide);
+                    let lo = minFont;
+                    let hi = Math.max(minFont, limit);
+                    if (fits(hi)) {
+                        lo = hi;
+                    } else {
+                        for (let i = 0; i < 9; i++) {
+                            const mid = (lo + hi) / 2;
+                            if (fits(mid)) lo = mid; else hi = mid;
+                        }
                     }
-                }
-                const ok = fits(lo);
-                results.push({ wide: layout.wide, size: lo, ok: ok });
-            });
-            // Keep the current layout unless the other one is clearly bigger (stops flip-flopping near the switch point)
-            if (!results.length) { redecide = true; fitToWindow(); return; }
-            let best = results[0];
-            results.forEach(r => {
-                if (r === best) return;
-                const margin = r.wide === currentWide ? 1.0 : 1.15;
-                const bestMargin = best.wide === currentWide ? 1.0 : 1.15;
-                if ((r.ok && !best.ok) || (r.ok === best.ok && r.size / margin > best.size / bestMargin)) best = r;
-            });
+                    results.push({ wide: layout.wide, size: lo, ok: fits(lo), compact: compact });
+                });
+                if (!results.length) return null;
+                // Keep the current layout unless the other one is clearly bigger (stops flip-flopping near the switch point)
+                let best = results[0];
+                results.forEach(r => {
+                    if (r === best) return;
+                    const margin = r.wide === currentWide ? 1.0 : 1.15;
+                    const bestMargin = best.wide === currentWide ? 1.0 : 1.15;
+                    if ((r.ok && !best.ok) || (r.ok === best.ok && r.size / margin > best.size / bestMargin)) best = r;
+                });
+                return best;
+            };
+
+            let best = pick(false);
+            if (!best) { redecide = true; fitToWindow(); return; }
+            // Small window: text would be tiny, so give the Generator tab the room instead
+            const SMALL = window.matchMedia('(pointer: coarse)').matches ? 14 : 13;
+            if (best.size < SMALL) {
+                const alt = pick(true);
+                if (alt && (alt.size > best.size * 1.1 || !best.ok)) best = alt; else best = pick(false) || best;
+            }
+            box.classList.toggle('compact-panels', !!best.compact);
             currentWide = best.wide;
 
             box.classList.toggle('wide-layout', best.wide);
@@ -754,7 +769,12 @@
 
         // Following the server never starts a generator on this device, it only joins the server's
         function updateStartLabel() {
-            document.getElementById('startBtn').textContent = followsServer() ? 'Start' : 'Start Generator';
+            const following = followsServer();
+            document.getElementById('startBtn').textContent = following ? 'Start' : 'Start Generator';
+            // A device that follows the server uses the server's timecode settings, so the Timecode
+            // settings and the Reset button have no meaning for it
+            document.getElementById('timecodeSection').hidden = following;
+            if (lastStatus) updateResetButton(lastStatus);
         }
 
         function updateStateUI(st) {
@@ -836,7 +856,7 @@
         // Reset is offered while stopped in Manual Start Time
         function updateResetButton(st) {
             const idle = !!st && !st.running && !browserRunning && !followIntent;
-            document.getElementById('resetTcBtn').hidden = !(idle && savedGen.time_source === 'manual');
+            document.getElementById('resetTcBtn').hidden = !(idle && savedGen.time_source === 'manual' && !followsServer());
         }
 
         async function pollStatus() {
@@ -1238,6 +1258,17 @@
         }
 
         loadGenSettings();
+
+        // The time offset is remembered on this device (it is not part of Save and Apply in Settings)
+        const OFFSET_KEY = 'nava_tc_offset';
+        (function () {
+            const el = document.getElementById('offset_seconds');
+            try {
+                const saved = localStorage.getItem(OFFSET_KEY);
+                if (saved !== null && isFinite(parseFloat(saved))) el.value = saved;
+            } catch (e) {}
+            el.addEventListener('change', () => { try { localStorage.setItem(OFFSET_KEY, el.value); } catch (e) {} });
+        })();
         updateSummary();
         initSettingsUI();
         initConnectUI();
@@ -1248,7 +1279,13 @@
         fitToWindow();
         loadDevices();
         // Load the Connect tab now, so its size is known before the layout is chosen
-        loadNetwork().then(() => { redecide = true; scheduleFit(); });
+        if (isRemoteClient) {
+            // Another device only plays the timecode: the network and access details belong to the server computer
+            document.getElementById('tabConnBtn').hidden = true;
+            document.getElementById('panelConnect').hidden = true;
+        } else {
+            loadNetwork().then(() => { redecide = true; scheduleFit(); });
+        }
         // A fresh server in Manual Start Time: show the saved start time, not 00:00:00:00
         fetch('/api/status', { cache: 'no-store' }).then(r => r.json()).then(st => {
             if (!st.running && savedGen.time_source === 'manual' && st.current_timecode === '00:00:00:00') {

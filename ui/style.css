@@ -22,10 +22,16 @@
         .container { width: 100%; max-width: 44rem; margin: auto; background: var(--card); border: 1px solid var(--card-border); padding: 1.25rem; border-radius: 0.75rem; box-shadow: 0 0.6rem 1.6rem var(--shadow); }
         .stage { container-type: inline-size; min-width: 0; }
         .controls { min-width: 0; }
-        /* The three tabs share one cell, so the card is always as tall as the tallest tab and
-           switching tabs never changes the size or the layout. Hidden tabs keep their space. */
-        .panels { display: grid; }
-        .panels > * { grid-area: 1 / 1; min-width: 0; align-self: start; }
+        /* The tabs share one area of a fixed height, so switching tabs never changes the size or the
+           layout, and the scale depends only on the window. The Generator tab sets the height;
+           Settings and Connect fill the same area and scroll inside it if they need more room. */
+        .panels { --panel-h: 31.5rem; position: relative; min-height: var(--panel-h); container-type: inline-size; }
+        .compact-panels .panels { --panel-h: 0rem; }
+        .panels > #configForm { min-width: 0; min-height: var(--panel-h); align-content: center; }
+        .panels > #panelSettings, .panels > #panelConnect {
+            position: absolute; inset: 0; overflow-x: hidden; overflow-y: auto; min-width: 0;
+            padding-right: 0.35rem; scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+        }
         .panels > .tab-off { visibility: hidden; pointer-events: none; }
         /* Wide windows: timecode on the left, controls on the right */
         .container.wide-layout { max-width: 76rem; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.5rem; align-items: center; }
@@ -80,21 +86,28 @@
         .conditional { display: none; }
 
         /* Settings panel */
-        #panelSettings { display: grid; gap: 1.6rem; }
+        #panelSettings { display: grid; gap: 0.75rem; align-content: start; }
+        #panelSettings select, #panelSettings input { min-height: 2.4rem; padding-top: 0.4rem; padding-bottom: 0.4rem; }
+        #panelSettings label { margin-bottom: 0.25rem; }
+        #panelSettings .settings-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); gap: 0.7rem 0.8rem; }
+        #panelSettings #ntpField, #panelSettings #serverField { grid-column: 1 / -1; }
+        #panelSettings .seg-btn { min-height: 2.2rem; }
+        #panelSettings .settings-stack { gap: 0.6rem; }
+        #panelSettings .settings-footer button { min-height: 2.5rem; }
         .seg { display: flex; gap: 0.5rem; }
         .seg-btn { min-height: 2.75rem; background: var(--input-bg); color: var(--text); border: 1px solid var(--border); font-weight: 600; }
         .seg-btn:hover { border-color: var(--accent); }
         .seg-btn[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
-        .theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: 0.75rem; }
-        .theme-card { display: flex; flex-direction: column; align-items: flex-start; gap: 0.6rem; min-height: 4.5rem; padding: 0.75rem; border: 1px solid rgba(128,128,128,0.55); text-align: left; font-weight: 600; }
+        .theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.3rem), 1fr)); gap: 0.45rem; }
+        .theme-card { display: flex; flex-direction: column; align-items: flex-start; gap: 0.3rem; min-height: 3rem; padding: 0.4rem 0.5rem; font-size: 0.78rem; line-height: 1.15; min-width: 0; border: 1px solid rgba(128,128,128,0.55); text-align: left; font-weight: 600; }
         .theme-card .chips { display: flex; gap: 0.3rem; }
-        .theme-card .chips i { display: block; width: 1rem; height: 1rem; border-radius: 50%; border: 1px solid rgba(128,128,128,0.55); }
+        .theme-card .chips i { display: block; width: 0.85rem; height: 0.85rem; border-radius: 50%; border: 1px solid rgba(128,128,128,0.55); }
         .theme-card[aria-pressed="true"] { outline: 0.18rem solid var(--accent); outline-offset: 0.15rem; }
         .theme-card .chips { width: 100%; align-items: center; }
         .theme-card[aria-pressed="true"] .chips::after { content: "✓"; margin-left: auto; font-size: 0.95rem; }
-        .settings-footer { display: flex; flex-wrap: wrap; gap: 0.75rem; justify-content: space-between; }
+        .settings-footer { position: sticky; bottom: 0; z-index: 1; background: var(--card); padding: 0.5rem 0 0.1rem; box-shadow: 0 -0.5rem 0.5rem -0.2rem var(--card); display: flex; flex-wrap: wrap; gap: 0.75rem; justify-content: space-between; }
         .settings-stack { display: grid; gap: 1.2rem; }
-        #panelSettings h2 { font-size: 1rem; margin: 0 0 0.9rem; padding-bottom: 0.4rem; color: var(--accent); border-bottom: 1px solid var(--border); }
+        #panelSettings h2 { font-size: 1rem; margin: 0 0 0.6rem; padding-bottom: 0.3rem; color: var(--accent); border-bottom: 1px solid var(--border); }
         .primary-btn { flex: 1 1 12rem; background: var(--accent); color: var(--bg); }
         .primary-btn:hover { filter: brightness(1.12); }
         .summary { min-height: 1.4em; grid-column: 1 / -1; text-align: center; font-size: 0.95rem; color: var(--muted); }
@@ -103,10 +116,18 @@
         .ghost-btn:hover { border-color: var(--accent); }
 
         /* Connect tab */
-        #panelConnect { display: grid; gap: 1rem; justify-items: center; }
+        #panelConnect { display: grid; gap: 0.7rem; justify-items: center; align-content: start; }
+        @container (min-width: 22rem) {
+            #panelConnect { grid-template-columns: 9.5rem minmax(0, 1fr); column-gap: 0.9rem; justify-items: stretch; }
+            #panelConnect > .form-group { grid-column: 1 / -1; }
+            #panelConnect > .qr-box { grid-column: 1; grid-row: 3 / span 5; width: 9.5rem; align-self: start; }
+            #panelConnect > .url-row, #panelConnect > .hint { grid-column: 2; }
+            #panelConnect > .hint { text-align: left; }
+            #panelConnect > .url-row .url-text { text-align: left; font-size: 0.9rem; }
+        }
         #panelConnect .form-group { width: 100%; }
         #token_input { flex: 1; min-width: 0; }
-        .qr-box { background: #fff; border-radius: 0.6rem; padding: 0.3rem; width: min(100%, 15rem); aspect-ratio: 1; display: flex; }
+        .qr-box { background: #fff; border-radius: 0.6rem; padding: 0.3rem; width: min(100%, 11rem); aspect-ratio: 1; display: flex; }
         .qr-box img { width: 100%; height: 100%; display: block; }
         .url-row { display: flex; gap: 0.6rem; align-items: center; width: 100%; }
         .url-text { flex: 1; min-width: 0; overflow-wrap: anywhere; text-align: center; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.05rem; color: var(--accent); }
