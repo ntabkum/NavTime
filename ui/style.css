@@ -91,7 +91,8 @@
         #panelSettings label { margin-bottom: 0.25rem; }
         #panelSettings .settings-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); gap: 0.7rem 0.8rem; }
         #panelSettings #ntpField, #panelSettings #serverField { grid-column: 1 / -1; }
-        #panelSettings .seg-btn { min-height: 2.2rem; }
+        #panelSettings .seg-btn { min-height: 2.2rem; padding-left: 0.3rem; padding-right: 0.3rem; font-size: 0.9rem; }
+        .size-layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 0.6rem 0.8rem; }
         #panelSettings .settings-stack { gap: 0.6rem; }
         #panelSettings .settings-footer button { min-height: 2.5rem; }
         .seg { display: flex; gap: 0.5rem; }

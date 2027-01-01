@@ -58,6 +58,18 @@
             redecide = false;
             lastFitKey = fitKey;
 
+            // The layout never flips by itself. A device that is not an iPhone or iPad keeps the layout
+            // chosen in Settings (first use: the shape the window has). An iPhone or iPad follows the browser.
+            let choice = uiSettings.layout;
+            if (IS_IOS) choice = width > height ? 'landscape' : 'portrait';
+            else if (!choice) {
+                choice = width > height ? 'landscape' : 'portrait';
+                uiSettings.layout = choice;
+                saveSettings();
+                refreshSettingsUI();
+            }
+            const wantWide = choice === 'landscape';
+
             const fits = (px) => {
                 root.style.fontSize = px + 'px';
                 const style = getComputedStyle(document.body);
@@ -71,9 +83,8 @@
                 box.classList.toggle('compact-panels', compact);
                 const results = [];
                 LAYOUTS.forEach(layout => {
-                    if (!decide && layout.wide !== currentWide) return;
+                    if (layout.wide !== wantWide) return;
                     const limit = Math.min(MAX_FONT, width / layout.minWidthRem);
-                    if (layout.wide && limit < minFont) return;
                     box.classList.toggle('wide-layout', layout.wide);
                     let lo = minFont;
                     let hi = Math.max(minFont, limit);
@@ -769,7 +780,12 @@
 
         // Following the server never starts a generator on this device, it only joins the server's
         function updateStartLabel() {
-            document.getElementById('startBtn').textContent = followsServer() ? 'Start' : 'Start Generator';
+            const following = followsServer();
+            document.getElementById('startBtn').textContent = following ? 'Start' : 'Start Generator';
+            // A device that follows the server uses the server's timecode settings, so the Timecode
+            // settings and the Reset button have no meaning for it
+            document.getElementById('timecodeSection').hidden = following;
+            if (lastStatus) updateResetButton(lastStatus);
         }
 
         function updateStateUI(st) {
@@ -851,7 +867,7 @@
         // Reset is offered while stopped in Manual Start Time
         function updateResetButton(st) {
             const idle = !!st && !st.running && !browserRunning && !followIntent;
-            document.getElementById('resetTcBtn').hidden = !(idle && savedGen.time_source === 'manual');
+            document.getElementById('resetTcBtn').hidden = !(idle && savedGen.time_source === 'manual' && !followsServer());
         }
 
         async function pollStatus() {
@@ -1202,6 +1218,9 @@
             document.querySelectorAll('#themeGrid .theme-card').forEach(b => {
                 b.setAttribute('aria-pressed', b.dataset.theme === uiSettings.theme ? 'true' : 'false');
             });
+            document.querySelectorAll('#layoutSeg .seg-btn').forEach(b => {
+                b.setAttribute('aria-pressed', b.dataset.layout === uiSettings.layout ? 'true' : 'false');
+            });
         }
 
         function changeSettings(patch) {
@@ -1216,6 +1235,10 @@
             document.querySelectorAll('#sizeSeg .seg-btn').forEach(b => {
                 b.addEventListener('click', () => changeSettings({ size: b.dataset.size }));
             });
+            document.querySelectorAll('#layoutSeg .seg-btn').forEach(b => {
+                b.addEventListener('click', () => { redecide = true; changeSettings({ layout: b.dataset.layout }); });
+            });
+            document.getElementById('layoutGroup').hidden = IS_IOS;   // an iPhone or iPad follows the browser
 
             const grid = document.getElementById('themeGrid');
             Object.keys(THEMES).forEach(key => {
@@ -1274,7 +1297,13 @@
         fitToWindow();
         loadDevices();
         // Load the Connect tab now, so its size is known before the layout is chosen
-        loadNetwork().then(() => { redecide = true; scheduleFit(); });
+        if (isRemoteClient) {
+            // Another device only plays the timecode: the network and access details belong to the server computer
+            document.getElementById('tabConnBtn').hidden = true;
+            document.getElementById('panelConnect').hidden = true;
+        } else {
+            loadNetwork().then(() => { redecide = true; scheduleFit(); });
+        }
         // A fresh server in Manual Start Time: show the saved start time, not 00:00:00:00
         fetch('/api/status', { cache: 'no-store' }).then(r => r.json()).then(st => {
             if (!st.running && savedGen.time_source === 'manual' && st.current_timecode === '00:00:00:00') {

@@ -63,7 +63,9 @@
         };
         const SIZES = ['100', '75', '50'];
         const SETTINGS_KEY = 'nava_tc_settings';
-        const DEFAULT_SETTINGS = { size: '100', theme: 'midnight' };
+        const DEFAULT_SETTINGS = { size: '100', theme: 'midnight', layout: '' };   // layout: '' = not chosen yet
+        // iPhone and iPad follow the browser: the layout is the orientation the browser is in
+        const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
         let uiSettings = Object.assign({}, DEFAULT_SETTINGS);
         try {
             const raw = localStorage.getItem(SETTINGS_KEY);
@@ -72,6 +74,7 @@
         uiSettings.size = String(uiSettings.size);
         if (!SIZES.includes(uiSettings.size)) uiSettings.size = DEFAULT_SETTINGS.size;
         if (!THEMES[uiSettings.theme]) uiSettings.theme = DEFAULT_SETTINGS.theme;
+        if (!['portrait', 'landscape'].includes(uiSettings.layout)) uiSettings.layout = '';
 
         function applySettings() {
             const root = document.documentElement;

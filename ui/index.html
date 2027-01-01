@@ -159,12 +159,21 @@
             <section>
                 <h2>Interface</h2>
                 <div class="settings-stack">
-                    <div>
-                        <label id="sizeLabel">Interface Size</label>
-                        <div class="seg" id="sizeSeg" role="group" aria-labelledby="sizeLabel">
-                            <button type="button" class="seg-btn" data-size="100" aria-pressed="true">100%</button>
-                            <button type="button" class="seg-btn" data-size="75" aria-pressed="false">75%</button>
-                            <button type="button" class="seg-btn" data-size="50" aria-pressed="false">50%</button>
+                    <div class="size-layout">
+                        <div>
+                            <label id="sizeLabel">Interface Size</label>
+                            <div class="seg" id="sizeSeg" role="group" aria-labelledby="sizeLabel">
+                                <button type="button" class="seg-btn" data-size="100" aria-pressed="true">100%</button>
+                                <button type="button" class="seg-btn" data-size="75" aria-pressed="false">75%</button>
+                                <button type="button" class="seg-btn" data-size="50" aria-pressed="false">50%</button>
+                            </div>
+                        </div>
+                        <div id="layoutGroup">
+                            <label id="layoutLabel">Layout</label>
+                            <div class="seg" id="layoutSeg" role="group" aria-labelledby="layoutLabel">
+                                <button type="button" class="seg-btn" data-layout="portrait" aria-pressed="false">Portrait</button>
+                                <button type="button" class="seg-btn" data-layout="landscape" aria-pressed="false">Landscape</button>
+                            </div>
                         </div>
                     </div>
                     <div>
