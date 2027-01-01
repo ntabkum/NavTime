@@ -6,12 +6,52 @@ SMPTE LTC timecode generator with a browser interface. Version **1.1.0**.
     pip install -r requirements.txt
     python NavTime.py
 
+## How the code is organised
+
+The program is in two independent parts that meet at a small, fixed boundary.
+
+| Part | Files | What it owns |
+|---|---|---|
+| **Engine** | `navtime_engine.py` | Timecode maths and the LTC encoder, the clock discipline loop, NTP and time server sync, server audio, the access token and sign-in, network and Tailscale detection, and the web API (`/api/...`). No HTML. |
+| **UI** | `navtime_ui.py`, `ui/`, `assets/` | The pages (`ui/index.html`, `ui/login.html`), styles (`ui/style.css`), themes (`ui/theme.js`), page behaviour (`ui/app.js`), the icons, and the code that opens the window. No timing logic. |
+| Entry point | `NavTime.py` | The name and version (the release workflow edits `APP_VERSION` here), and it starts the engine with the UI's window opener. |
+
+The boundary, so that either side can change on its own:
+
+* The UI reaches the engine only through the JSON API (`/api/...`). Change a field name or meaning there and the UI has to follow; anything else in the engine can change freely.
+* The engine calls only these UI functions: `render_index`, `render_login`, `send_ui_file`, `send_asset` and `open_window` (listed at the top of `navtime_ui.py`).
+
+Changing the look, layout, themes or wording means editing `ui/` only. Changing clock, NTP, audio or network behaviour means editing `navtime_engine.py` only. The `ui/` folder is read on each request, so when running from source a UI change shows up on reload without restarting.
+
 ## Connect a phone or tablet
 Open the **Connect** tab. Pick the network adapter (Wi-Fi, Ethernet, ...) that the other device
 shares and scan the QR code with the iPhone or Android camera. The adapter list refreshes each
 time the tab is opened, and the choice is remembered per browser. NavTime still listens on every
-adapter unless `NAVA_HOST` is set; the picker chooses which address is shown. There is no
-password, so use a trusted network. The QR code library (`segno`, BSD licence) is bundled in the `segno/` folder, so nothing extra needs installing. On the phone, set the screen to stay awake while it plays.
+adapter unless `NAVA_HOST` is set; the picker chooses which address is shown.
+
+**Access token.** Every device except the computer running NavTime must sign in with a token of 6 to 32
+letters and digits. A random 8-character token is created the first time NavTime runs and is kept in
+`token.txt` in the NavTime settings folder (`%APPDATA%\NavTime`, `~/Library/Application Support/NavTime`
+or `~/.config/NavTime`). The QR code already contains it, so scanning signs the phone in. A device that
+opens the address by hand sees a sign-in page and types the token. Change it with **Save** or **New** on
+the Connect tab (devices signed in with the old token must sign in again), or set `NAVA_TOKEN` before
+starting. After 5 wrong tries a device waits a minute. The token is sent over plain HTTP, so still use a
+network you trust. The QR code library (`segno`, BSD licence) is bundled in the `segno/` folder, so nothing extra needs installing. On the phone, set the screen to stay awake while it plays.
+
+## Remote access over Tailscale (outside your network)
+
+Tailscale gives every device you sign in a private address (100.x.x.x) and encrypts the traffic between them, so you do not open any port on the router. NavTime already listens on every adapter, so Tailscale needs no setup in NavTime.
+
+1. Install Tailscale on the NavTime computer and on each phone, tablet or PC that will connect (tailscale.com/download). Sign in to the same account on all of them.
+2. In NavTime, open the **Connect** tab and pick the adapter marked **Tailscale, remote access**. The QR code and address change to the Tailscale address. If MagicDNS is on, the machine name is shown as well, for example `http://studio-pc.your-tailnet.ts.net:5050`.
+3. On the other device, make sure Tailscale is turned on, then scan the QR code or open the address. It works from any network, including mobile data. The access token is still required, and the QR code carries it.
+
+Notes:
+
+- On Windows, the first time NavTime runs it asks to be allowed through the firewall. Allow both Private and Public networks, because Tailscale's adapter is often classed as Public. Otherwise Tailscale devices cannot connect.
+- To accept only Tailscale devices, start NavTime with `NAVA_HOST` set to the computer's Tailscale address (for example `NAVA_HOST=100.101.102.103`). The local window is then not reachable on 127.0.0.1, so use that only for a computer with no screen.
+- A request that arrives through a proxy or tunnel on the same computer (`tailscale serve`, `tailscale funnel`, Caddy, nginx, Cloudflare Tunnel) is **not** treated as the local window. It carries `X-Forwarded-*` headers, and NavTime asks for the token as it would for any other device.
+- Timing over a long distance: the clock offset of a remote device is only as good as the round trip allows (up to half the round-trip time, with the fastest of 5 trips kept). Tailscale can relay through a distant server when two devices cannot connect directly, which adds delay. For frame-accurate sync between sites, run one NavTime per site on the same NTP source.
 
 ## Follow the server
 On the Generator tab, **Timecode on this device** (shown for Browser Audio) offers *Follow the server*
@@ -24,17 +64,17 @@ leaves the server running. If nothing is running yet, the device starts the gene
 Releases are built by GitHub Actions (`.github/workflows/build.yml`) for
 **macOS 15**, **macOS latest** (both Apple Silicon) and **Windows x64**.
 
+The workflow never starts by itself: committing, pushing or tagging does nothing.
+
 To publish a release:
-1. Set `APP_VERSION` in `NavTime.py` (and the version numbers in `version_info.txt`).
-2. Commit, then tag and push:
+1. Commit your changes.
+2. On GitHub open **Actions → Build and release NavTime → Run workflow**.
+3. Type the **Release version** (for example `1.2.0`), or leave it empty to use `APP_VERSION` from `NavTime.py`.
 
-       git tag v1.1.0
-       git push origin v1.1.0
-
-The workflow builds all three apps, smoke-tests each one, and attaches the zips
-plus `SHA256SUMS.txt` to a GitHub release. Pull requests build and test without
-releasing. Running it by hand from the Actions tab also builds and publishes (or updates) the
-release `v<APP_VERSION>` from that commit.
+The workflow builds all three apps, smoke-tests each one, and attaches the zips plus
+`SHA256SUMS.txt` to the GitHub release `v<version>` (creating the tag, or replacing the files if
+that release already exists). A version typed at run time is not written back to the repository, so
+update `APP_VERSION` in `NavTime.py` when you want the source to match.
 
 Build locally: `pip install -r requirements-build.txt && pyinstaller NavTime.spec`
 
@@ -56,3 +96,6 @@ card's crystal is a little off. A jump larger than 0.5 s (start-up, a clock step
 - The line under the timecode shows the smoothed phase error and the current rate correction.
 - Allow about 10 minutes after Start for the loop to settle fully (to about 1 ms).
 - **Time Offset** trims the absolute alignment (for example the latency of an audio interface).
+
+## NTP servers
+With the **NTP Server** time source, pick one of four built-in servers (`pool.ntp.org`, `time.nist.gov`, `time.windows.com`, `time.apple.com`). The list itself is fixed; choose **Other** to type any server address.

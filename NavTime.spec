@@ -8,8 +8,8 @@ IS_WIN = sys.platform == "win32"
 
 a = Analysis(
     ["NavTime.py"],
-    datas=[("assets", "assets")],
-    hiddenimports=["waitress", "psutil", "sounddevice", "segno"],
+    datas=[("assets", "assets"), ("ui", "ui")],
+    hiddenimports=["waitress", "psutil", "sounddevice", "segno", "navtime_engine", "navtime_ui"],
     excludes=["tkinter"],
 )
 pyz = PYZ(a.pure)
