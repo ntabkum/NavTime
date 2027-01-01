@@ -769,12 +769,7 @@
 
         // Following the server never starts a generator on this device, it only joins the server's
         function updateStartLabel() {
-            const following = followsServer();
-            document.getElementById('startBtn').textContent = following ? 'Start' : 'Start Generator';
-            // A device that follows the server uses the server's timecode settings, so the Timecode
-            // settings and the Reset button have no meaning for it
-            document.getElementById('timecodeSection').hidden = following;
-            if (lastStatus) updateResetButton(lastStatus);
+            document.getElementById('startBtn').textContent = followsServer() ? 'Start' : 'Start Generator';
         }
 
         function updateStateUI(st) {
@@ -856,7 +851,7 @@
         // Reset is offered while stopped in Manual Start Time
         function updateResetButton(st) {
             const idle = !!st && !st.running && !browserRunning && !followIntent;
-            document.getElementById('resetTcBtn').hidden = !(idle && savedGen.time_source === 'manual' && !followsServer());
+            document.getElementById('resetTcBtn').hidden = !(idle && savedGen.time_source === 'manual');
         }
 
         async function pollStatus() {
@@ -1279,13 +1274,7 @@
         fitToWindow();
         loadDevices();
         // Load the Connect tab now, so its size is known before the layout is chosen
-        if (isRemoteClient) {
-            // Another device only plays the timecode: the network and access details belong to the server computer
-            document.getElementById('tabConnBtn').hidden = true;
-            document.getElementById('panelConnect').hidden = true;
-        } else {
-            loadNetwork().then(() => { redecide = true; scheduleFit(); });
-        }
+        loadNetwork().then(() => { redecide = true; scheduleFit(); });
         // A fresh server in Manual Start Time: show the saved start time, not 00:00:00:00
         fetch('/api/status', { cache: 'no-store' }).then(r => r.json()).then(st => {
             if (!st.running && savedGen.time_source === 'manual' && st.current_timecode === '00:00:00:00') {
