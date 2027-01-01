@@ -1,0 +1,115 @@
+        /* Theme colours are CSS variables. These are the Midnight defaults; the
+           script in <head> overwrites them from the saved theme before first paint. */
+        :root {
+            --bg: #0f172a; --card: #1e293b; --card-border: transparent; --text: #f8fafc; --muted: #cbd5e1;
+            --accent: #38bdf8; --input-bg: #0f172a; --border: #475569;
+            --disp-bg: #020617; --disp-border: #334155; --disp-text: #4ade80;
+            --go: #22c55e; --go-hover: #16a34a; --stop: #ef4444; --stop-hover: #dc2626;
+            --btn-text: #ffffff; --shadow: rgba(0,0,0,0.5);
+            --disp-glow: transparent; --logo-on: #facc15;
+        }
+
+        /* Everything is sized in rem. fitToWindow() sets the root size so the whole
+           interface fits the window; this value is only the starting point. */
+        html { -webkit-text-size-adjust: 100%; font-size: 16px; }
+        *, *::before, *::after { box-sizing: border-box; }
+        [hidden] { display: none !important; }
+        :focus-visible { outline: 0.15rem solid var(--accent); outline-offset: 0.1rem; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); margin: 0;
+               padding: max(0.6rem, env(safe-area-inset-top)) max(0.6rem, env(safe-area-inset-right)) max(0.6rem, env(safe-area-inset-bottom)) max(0.6rem, env(safe-area-inset-left));
+               display: flex; min-height: 100vh; min-height: 100dvh; }
+        /* margin:auto centres the card, and still allows scrolling if the window is tiny */
+        .container { width: 100%; max-width: 44rem; margin: auto; background: var(--card); border: 1px solid var(--card-border); padding: 1.25rem; border-radius: 0.75rem; box-shadow: 0 0.6rem 1.6rem var(--shadow); }
+        .stage { container-type: inline-size; min-width: 0; }
+        .controls { min-width: 0; }
+        /* The three tabs share one cell, so the card is always as tall as the tallest tab and
+           switching tabs never changes the size or the layout. Hidden tabs keep their space. */
+        .panels { display: grid; }
+        .panels > * { grid-area: 1 / 1; min-width: 0; align-self: start; }
+        .panels > .tab-off { visibility: hidden; pointer-events: none; }
+        /* Wide windows: timecode on the left, controls on the right */
+        .container.wide-layout { max-width: 76rem; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.5rem; align-items: center; }
+        .wide-layout .tc-display { margin-bottom: 0; }
+        .lockinfo { min-height: 1.3em; text-align: center; font-size: 0.85rem; color: var(--muted); margin: -0.9rem 0 1.2rem; font-variant-numeric: tabular-nums; }
+        .wide-layout .lockinfo { margin: 0.7rem 0 0; }
+        h1 .ver { font-size: 0.75rem; font-weight: 600; color: var(--muted, #8a93a6); border: 1px solid currentColor; border-radius: 999px; padding: 0.1rem 0.55rem; align-self: flex-end; margin-bottom: 0.25rem; opacity: 0.8; }
+        h1 { font-size: 1.6rem; margin: 0 0 1.2rem; color: var(--accent); text-align: center; display: flex; align-items: center; justify-content: center; gap: 0.7rem; }
+        .logo { width: 2.8rem; height: 2.8rem; flex: none; }
+        /* Logo animates only while the generator is running */
+        .logo .wave { transform: translateX(-36px); }
+        .logo .blip { opacity: 1; }
+        .logo.logo-on { background: var(--logo-on); }
+        .logo.logo-on .wave { animation: logoScroll 1s linear infinite; }
+        .logo.logo-on .blip { animation: logoBlip 1s steps(1) infinite; }
+        @keyframes logoScroll { from { transform: translateX(0); } to { transform: translateX(-36px); } }
+        @keyframes logoBlip { 0% { opacity: 1; } 50% { opacity: 0.15; } }
+        .tc-display { background: var(--disp-bg); border: 0.12rem solid var(--disp-border); font-family: ui-monospace, Menlo, Consolas, monospace;
+                      font-size: 2.4rem; white-space: nowrap; overflow: hidden; text-align: center; padding: 0.4em 0.2em;
+                      border-radius: 0.5rem; color: var(--disp-text); letter-spacing: 0.02em; margin-bottom: 1.5rem; box-shadow: inset 0 0.12rem 0.4rem rgba(0,0,0,0.8); text-shadow: 0 0 0.7rem var(--disp-glow); }
+        /* Timecode fills the card width and grows/shrinks with it */
+        @supports (font-size: 1cqw) {
+            .tc-display { font-size: 12.5cqw; }
+        }
+        .status-badge { display: inline-block; padding: 0.3rem 0.7rem; border-radius: 0.3rem; font-size: 0.85rem; font-weight: bold; text-transform: uppercase; margin-bottom: 1.2rem; color: var(--btn-text); }
+        .stopped { background: var(--stop); }
+        .running { background: var(--go); }
+
+        /* Tabs */
+        .tabs { display: flex; gap: 0.25rem; margin-bottom: 1.25rem; border-bottom: 1px solid var(--border); }
+        label { display: block; font-size: 0.9rem; margin-bottom: 0.35rem; color: var(--muted); }
+        select, input { width: 100%; min-width: 0; min-height: 2.75rem; padding: 0.6rem 0.75rem; font-size: 1rem; background: var(--input-bg); border: 1px solid var(--border); color: var(--text); border-radius: 0.4rem; -webkit-appearance: none; appearance: none; }
+        /* Phones/tablets zoom into inputs smaller than 16px */
+        @media (pointer: coarse) { select, input { font-size: max(16px, 1rem); } }
+        select { text-overflow: ellipsis; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 1.1rem) 50%, calc(100% - 0.8rem) 50%; background-size: 0.3rem 0.3rem, 0.3rem 0.3rem; background-repeat: no-repeat; padding-right: 2.2rem; }
+        button:disabled { opacity: 0.4; cursor: not-allowed; }
+        button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+        button { flex: 1; min-height: 3rem; padding: 0.75rem; font-size: 1rem; font-weight: bold; border: none; border-radius: 0.4rem; cursor: pointer; transition: background 0.2s, color 0.2s; }
+        .tab { min-height: 2.6rem; padding: 0.5rem 0.75rem; background: transparent; color: var(--muted); border-bottom: 0.2rem solid transparent; border-radius: 0.4rem 0.4rem 0 0; font-weight: 600; margin-bottom: -1px; }
+        .tab:hover { color: var(--text); }
+        .tab[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+
+        /* Generator form: fields flow into as many columns as fit */
+        #configForm, .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1rem 1.25rem; align-items: start; }
+        .form-group { margin: 0; min-width: 0; }
+        .form-group.wide { grid-column: 1 / -1; }
+        .actions { grid-column: 1 / -1; display: flex; gap: 0.75rem; margin-top: 0.75rem; }
+        #startBtn { background: var(--go); color: var(--btn-text); }
+        #startBtn:hover { background: var(--go-hover); }
+        #stopBtn { background: var(--stop); color: var(--btn-text); }
+        #stopBtn:hover { background: var(--stop-hover); }
+        .conditional { display: none; }
+
+        /* Settings panel */
+        #panelSettings { display: grid; gap: 1.6rem; }
+        .seg { display: flex; gap: 0.5rem; }
+        .seg-btn { min-height: 2.75rem; background: var(--input-bg); color: var(--text); border: 1px solid var(--border); font-weight: 600; }
+        .seg-btn:hover { border-color: var(--accent); }
+        .seg-btn[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+        .theme-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: 0.75rem; }
+        .theme-card { display: flex; flex-direction: column; align-items: flex-start; gap: 0.6rem; min-height: 4.5rem; padding: 0.75rem; border: 1px solid rgba(128,128,128,0.55); text-align: left; font-weight: 600; }
+        .theme-card .chips { display: flex; gap: 0.3rem; }
+        .theme-card .chips i { display: block; width: 1rem; height: 1rem; border-radius: 50%; border: 1px solid rgba(128,128,128,0.55); }
+        .theme-card[aria-pressed="true"] { outline: 0.18rem solid var(--accent); outline-offset: 0.15rem; }
+        .theme-card .chips { width: 100%; align-items: center; }
+        .theme-card[aria-pressed="true"] .chips::after { content: "✓"; margin-left: auto; font-size: 0.95rem; }
+        .settings-footer { display: flex; flex-wrap: wrap; gap: 0.75rem; justify-content: space-between; }
+        .settings-stack { display: grid; gap: 1.2rem; }
+        #panelSettings h2 { font-size: 1rem; margin: 0 0 0.9rem; padding-bottom: 0.4rem; color: var(--accent); border-bottom: 1px solid var(--border); }
+        .primary-btn { flex: 1 1 12rem; background: var(--accent); color: var(--bg); }
+        .primary-btn:hover { filter: brightness(1.12); }
+        .summary { min-height: 1.4em; grid-column: 1 / -1; text-align: center; font-size: 0.95rem; color: var(--muted); }
+        .note { grid-column: 1 / -1; padding: 0.6rem 0.8rem; border: 1px solid var(--accent); border-radius: 0.4rem; font-size: 0.9rem; color: var(--text); }
+        .ghost-btn { flex: none; min-height: 2.5rem; background: transparent; color: var(--text); border: 1px solid var(--border); font-weight: 600; }
+        .ghost-btn:hover { border-color: var(--accent); }
+
+        /* Connect tab */
+        #panelConnect { display: grid; gap: 1rem; justify-items: center; }
+        #panelConnect .form-group { width: 100%; }
+        #token_input { flex: 1; min-width: 0; }
+        .qr-box { background: #fff; border-radius: 0.6rem; padding: 0.3rem; width: min(100%, 15rem); aspect-ratio: 1; display: flex; }
+        .qr-box img { width: 100%; height: 100%; display: block; }
+        .url-row { display: flex; gap: 0.6rem; align-items: center; width: 100%; }
+        .url-text { flex: 1; min-width: 0; overflow-wrap: anywhere; text-align: center; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.05rem; color: var(--accent); }
+        .hint { margin: 0; font-size: 0.85rem; color: var(--muted); text-align: center; }
+
+    

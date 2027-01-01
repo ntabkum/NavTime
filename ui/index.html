@@ -1,0 +1,212 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="theme-color" content="#0f172a">
+    <title>{{ app_name }}</title>
+    <link rel="icon" href="/favicon.ico" sizes="any">
+    <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon-16.png">
+    <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+    <link rel="manifest" href="/assets/site.webmanifest">
+    <link rel="stylesheet" href="/ui/style.css?v={{ app_version }}">
+    <script src="/ui/theme.js?v={{ app_version }}"></script>
+</head>
+<body>
+    <div class="container">
+        <div class="stage">
+        <h1>
+            <svg class="logo" viewBox="0 0 64 64" role="img" aria-label="{{ app_name }} logo">
+                <circle cx="32" cy="32" r="29" fill="var(--disp-bg)" stroke="var(--accent)" stroke-width="3"/>
+                <path d="M32 7v4M57 32h-4M32 57v-4M7 32h4" stroke="var(--accent)" stroke-width="2" stroke-linecap="round"/>
+                <defs><clipPath id="logoWin"><rect x="11" y="18" width="42" height="28"/></clipPath></defs>
+                <g clip-path="url(#logoWin)"><g class="wave">
+                    <path id="logoWave" d="M14 24 L14 40 L17.0 40 L17.0 24 L20 24 L20 40 L26 40 L26 24 L29.0 24 L29.0 40 L32 40 L32 24 L35.0 24 L35.0 40 L38 40 L38 24 L44 24 L44 40 L47.0 40 L47.0 24 L50 24" fill="none" stroke="var(--disp-text)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+                    <use href="#logoWave" x="36"/><use href="#logoWave" x="72"/>
+                </g></g>
+                <circle class="blip" cx="32" cy="15" r="2" fill="var(--disp-text)"/>
+            </svg>
+            <span>{{ app_name }}</span>
+            <span class="ver" title="NavTime version">v{{ app_version }}</span>
+        </h1>
+        
+        <div style="text-align: center;">
+            <span id="statusBadge" class="status-badge stopped">Stopped</span>
+        </div>
+        
+        <div class="tc-display" id="tcDisplay">00:00:00:00</div>
+        <div class="lockinfo" id="lockInfo" role="status">&nbsp;</div>
+        </div>
+
+        <div class="controls">
+
+        <div class="tabs" role="tablist">
+            <button type="button" class="tab" id="tabGenBtn" role="tab" aria-selected="true" aria-controls="configForm" onclick="showTab('gen')">Generator</button>
+            <button type="button" class="tab" id="tabSetBtn" role="tab" aria-selected="false" aria-controls="panelSettings" onclick="showTab('settings')">Settings</button>
+            <button type="button" class="tab" id="tabConnBtn" role="tab" aria-selected="false" aria-controls="panelConnect" onclick="showTab('connect')">Connect</button>
+        </div>
+
+        <div class="panels" id="panels">
+        <form id="configForm" role="tabpanel" aria-labelledby="tabGenBtn">
+            <div class="summary" id="summaryLine"></div>
+            <div class="note" id="applyNote" role="status" hidden></div>
+
+            <div class="form-group wide">
+                <label>Audio Output Device</label>
+                <select id="audio_device" name="audio_device">
+                    <option value="browser">This Device / Browser Audio</option>
+                    <option value="default">Host Server Default Audio</option>
+                </select>
+            </div>
+
+            <div class="form-group wide" id="followField">
+                <label for="follow_mode">Timecode on this device</label>
+                <select id="follow_mode" name="follow_mode">
+                    <option value="follow">Follow the server (same timecode as the server)</option>
+                    <option value="own">Use this device's own settings</option>
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label>Time Offset (Seconds)</label>
+                <input type="number" step="0.1" id="offset_seconds" name="offset_seconds" value="0">
+            </div>
+
+            <div class="actions">
+                <button type="button" id="startBtn" onclick="startGenerator()">Start Generator</button>
+                <button type="button" id="stopBtn" onclick="stopGenerator()">Stop</button>
+                <button type="button" class="ghost-btn" id="resetTcBtn" onclick="resetTimecode()" hidden>Reset</button>
+            </div>
+        </form>
+
+        <div id="panelSettings" role="tabpanel" aria-labelledby="tabSetBtn" class="tab-off" inert>
+            <section>
+                <h2>Timecode</h2>
+                <div class="settings-grid">
+            <div class="form-group">
+                <label>Time Source</label>
+                <select id="time_source" name="time_source" onchange="toggleSourceFields()">
+                    <option value="pc">Clock (Synced)</option>
+                    <option value="ntp">NTP Server</option>
+                    <option value="server">Custom Time Server (REST JSON)</option>
+                    <option value="manual">Manual Start Time</option>
+                </select>
+            </div>
+
+            <div class="form-group conditional" id="manualField">
+                <label>Start Time (HH:MM:SS:FF)</label>
+                <input type="text" id="manual_start" name="manual_start" value="00:00:00:00" placeholder="01:00:00:00 (or 01000000)" maxlength="11">
+            </div>
+
+            <div class="form-group conditional" id="ntpField">
+                <label for="ntp_preset">NTP Server</label>
+                <select id="ntp_preset" aria-describedby="ntpHint">
+                    <option value="pool.ntp.org">pool.ntp.org (worldwide pool, mixed strata)</option>
+                    <option value="time.nist.gov">time.nist.gov (NIST, USA, stratum 1)</option>
+                    <option value="time.windows.com">time.windows.com (Microsoft)</option>
+                    <option value="time.apple.com">time.apple.com (Apple)</option>
+                    <option value="__custom__">Other (type an address)...</option>
+                </select>
+                <input type="text" id="ntp_server" name="ntp_server" value="pool.ntp.org" autocomplete="off" autocapitalize="none" spellcheck="false" style="margin-top:0.5rem">
+                <p class="hint" id="ntpHint"></p>
+                <label for="ntp_max_stratum" style="margin-top:0.8rem">NTP Stratum</label>
+                <select id="ntp_max_stratum" name="ntp_max_stratum" aria-describedby="stratumHint">
+                    <option value="0">Any stratum</option>
+                    <option value="1">Stratum 1 only</option>
+                    <option value="2">Stratum 1 or 2 (a nearby server is fine)</option>
+                </select>
+                <p class="hint" id="stratumHint">With a limit, replies from servers above it are ignored, and NavTime will not start if the server is above it.</p>
+            </div>
+
+            <div class="form-group conditional" id="tzField">
+                <label>Time Zone</label>
+                <select id="timezone" name="timezone">
+                    {{ tz_options|safe }}
+                </select>
+            </div>
+
+            <div class="form-group conditional wide" id="serverField">
+                <label>Time Server URL</label>
+                <input type="text" id="time_server_url" name="time_server_url" placeholder="http://your-server/time">
+            </div>
+
+            <div class="form-group">
+                <label>Frame Rate (FPS)</label>
+                <select id="fps" name="fps" onchange="toggleSourceFields()">
+                    <option value="23.976">23.976 FPS</option>
+                    <option value="24">24 FPS</option>
+                    <option value="25">25 FPS (PAL)</option>
+                    <option value="29.97" selected>29.97 FPS</option>
+                    <option value="30">30 FPS</option>
+                </select>
+            </div>
+
+            <div class="form-group conditional" id="dfField">
+                <label>29.97 Counting Mode</label>
+                <select id="drop_frame" name="drop_frame">
+                    <option value="true" selected>DF (Drop Frame)</option>
+                    <option value="false">NDF (Non-Drop Frame)</option>
+                </select>
+            </div>
+
+                </div>
+            </section>
+
+            <section>
+                <h2>Interface</h2>
+                <div class="settings-stack">
+                    <div>
+                        <label id="sizeLabel">Interface Size</label>
+                        <div class="seg" id="sizeSeg" role="group" aria-labelledby="sizeLabel">
+                            <button type="button" class="seg-btn" data-size="100" aria-pressed="true">100%</button>
+                            <button type="button" class="seg-btn" data-size="75" aria-pressed="false">75%</button>
+                            <button type="button" class="seg-btn" data-size="50" aria-pressed="false">50%</button>
+                        </div>
+                    </div>
+                    <div>
+                        <label id="themeLabel">Theme</label>
+                        <div class="theme-grid" id="themeGrid" role="group" aria-labelledby="themeLabel"></div>
+                    </div>
+                </div>
+            </section>
+
+            <div class="settings-footer">
+                <button type="button" class="ghost-btn" id="resetSettingsBtn">Reset to defaults</button>
+                <button type="button" class="primary-btn" id="saveApplyBtn">Save and Apply</button>
+            </div>
+        </div>
+
+        <div id="panelConnect" role="tabpanel" aria-labelledby="tabConnBtn" class="tab-off" inert>
+            <div class="form-group">
+                <label for="nic_select">Network adapter</label>
+                <select id="nic_select" aria-describedby="connHint"></select>
+            </div>
+            <div class="form-group" id="tokenGroup">
+                <label for="token_input">Access token for other devices</label>
+                <div class="url-row">
+                    <input id="token_input" type="text" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="tokenHint" style="font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:.1em">
+                    <button type="button" class="ghost-btn" id="tokenSaveBtn">Save</button>
+                    <button type="button" class="ghost-btn" id="tokenNewBtn">New</button>
+                </div>
+                <p class="hint" id="tokenHint">6 to 32 letters and digits. The QR code already contains it.</p>
+            </div>
+            <div class="qr-box" id="qrBox" hidden><img id="qrImg" alt="QR code with the NavTime address"></div>
+            <div class="url-row">
+                <div class="url-text" id="connUrl"></div>
+                <button type="button" class="ghost-btn" id="copyUrlBtn">Copy</button>
+            </div>
+            <p class="hint" id="connHint"></p>
+            <p class="hint" id="tsLine" hidden></p>
+            <p class="hint" id="tsStatus"></p>
+        </div>
+        </div><!-- .panels -->
+        </div><!-- .controls -->
+    </div>
+
+    <script src="/ui/app.js?v={{ app_version }}"></script>
+</body>
+</html>
