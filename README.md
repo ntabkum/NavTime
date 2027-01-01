@@ -1,6 +1,6 @@
 # NavTime
 
-SMPTE LTC timecode generator with a browser interface. Version **1.1.0**.
+SMPTE LTC timecode generator with a browser interface. Version **1.2.8**.
 
 ## Run from source
     pip install -r requirements.txt
