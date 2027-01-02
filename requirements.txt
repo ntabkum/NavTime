@@ -5,3 +5,5 @@ requests>=2.31
 sounddevice>=0.4.6
 psutil>=5.9
 waitress>=3.0
+cheroot>=10.0
+cryptography>=42

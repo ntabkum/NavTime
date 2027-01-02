@@ -29,9 +29,12 @@ import sys
 import threading
 import time
 from flask import Flask, Response, jsonify, redirect, request
+
 import numpy as np
 import ntplib
 import requests
+
+import navtime_https
 
 import navtime_ui as ui   # the only thing the engine knows about the UI: see its docstring
 
@@ -544,8 +547,13 @@ def _cookie_value():
     return hashlib.sha256(("navtime-session|" + get_token()).encode()).hexdigest()
 
 
+def _cookie_name():
+    # HTTPS gets its own cookie: a browser will not let plain HTTP overwrite a Secure one
+    return COOKIE_NAME + "_s" if request.is_secure else COOKIE_NAME
+
+
 def _has_valid_cookie():
-    got = request.cookies.get(COOKIE_NAME, "")
+    got = request.cookies.get(_cookie_name(), "")
     return hmac.compare_digest(got.encode(), _cookie_value().encode())
 
 
@@ -571,8 +579,8 @@ def _token_ok(candidate):
 
 
 def _grant(resp):
-    resp.set_cookie(COOKIE_NAME, _cookie_value(), max_age=60 * 60 * 24 * 30,
-                    httponly=True, samesite="Lax")
+    resp.set_cookie(_cookie_name(), _cookie_value(), max_age=60 * 60 * 24 * 30,
+                    httponly=True, samesite="Lax", secure=request.is_secure)
     return resp
 
 
@@ -588,7 +596,8 @@ def require_token():
     if is_local_request():
         return None
     path = request.path
-    if path in ("/login", "/favicon.ico") or path.startswith("/assets/"):
+    # /ca.crt is the public half of the certificate authority: a device needs it before it trusts us
+    if path in ("/login", "/favicon.ico", "/ca.crt") or path.startswith("/assets/"):
         return None
     if _has_valid_cookie():
         return None
@@ -718,12 +727,30 @@ def get_clock():
     })
 
 
+@app.route("/ca.crt")
+def ca_certificate():
+    """Install this on a device to remove its browser warning for NavTime's HTTPS address."""
+    if https_server is None:
+        return jsonify({"error": "HTTPS is not running"}), 404
+    try:
+        with open(https_server.ca_path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return jsonify({"error": "Certificate not found"}), 404
+    return Response(data, mimetype="application/x-x509-ca-cert", headers={
+        "Content-Disposition": "attachment; filename=NavTime-CA.crt", "Cache-Control": "no-store"})
+
+
 @app.route("/api/network")
 def network_info():
     """Adapters and URLs for the Connect tab."""
+    if https_server is not None and is_local_request():
+        https_server.refresh()     # a new network gets a certificate without a restart
     choices = network_choices()
     return jsonify({
         "port": SERVER_PORT,
+        "https_port": https_server.port if https_server else None,
+        "https_note": https_note,
         "local_only": all(c["loopback"] for c in choices),
         "qr_available": segno is not None,
         "choices": choices,
@@ -740,7 +767,10 @@ def network_qr():
     if ip not in {c["ip"] for c in network_choices()}:
         return jsonify({"error": "Not an address of this computer"}), 404
     buf = io.BytesIO()
-    segno.make(f"http://{ip}:{SERVER_PORT}/?token={get_token()}", error="m").save(
+    base = f"http://{ip}:{SERVER_PORT}"
+    if https_server is not None and request.args.get("scheme") == "https":
+        base = f"https://{ip}:{https_server.port}"
+    segno.make(f"{base}/?token={get_token()}", error="m").save(
         buf, kind="svg", scale=8, border=3, dark="#000000", light="#ffffff", xmldecl=False)
     return Response(buf.getvalue(), mimetype="image/svg+xml",
                     headers={"Cache-Control": "no-store"})
@@ -1059,6 +1089,38 @@ def tailscale_status():
 # Address the server is bound to and the port it ended up on (set in __main__)
 BIND_HOST = "0.0.0.0"
 SERVER_PORT = 5050
+https_server = None    # the HTTPS listener, once running
+https_note = ""        # why HTTPS is not running, shown on the Connect tab
+
+
+def _certificate_addresses():
+    choices = network_choices()
+    return ([c["ip"] for c in choices], [c["dns_name"] for c in choices if c["dns_name"]])
+
+
+def start_https(host, http_port):
+    """Serve the same app over HTTPS on a second port. A failure never stops plain HTTP."""
+    global https_server, https_note
+    if os.environ.get("NAVA_HTTPS") == "0":
+        https_note = "HTTPS is turned off (NAVA_HTTPS=0)."
+        return
+    if navtime_https.MISSING:
+        https_note = "HTTPS needs two more Python packages: run pip install -r requirements.txt"
+        return
+    try:
+        wanted = int(os.environ.get("NAVA_HTTPS_PORT", "5443"))
+    except ValueError:
+        wanted = 5443
+    try:
+        port = find_free_port(host, wanted)
+        if port == http_port:
+            port = find_free_port(host, port + 1)
+        server = navtime_https.HttpsServer(app, host, port, _config_dir(), _certificate_addresses)
+        server.start()
+    except Exception as exc:     # certificate folder not writable, port refused, and so on
+        https_note = f"HTTPS could not start: {exc}"
+        return
+    https_server = server
 
 
 def network_choices():
@@ -1126,6 +1188,7 @@ def main(open_window=None):
     port = find_free_port(host, preferred_port)
     url = f"http://127.0.0.1:{port}"
     BIND_HOST, SERVER_PORT = host, port
+    start_https(host, port)
 
     print("=" * 56)
     print(f" {APP_NAME} {APP_VERSION}")
@@ -1151,11 +1214,19 @@ def main(open_window=None):
         try:
             best = next((c for c in network_choices() if c["default"]), None)
             if best and not best["loopback"]:
-                print(f"\n Scan with a phone camera to open {best['url']}\n")
-                segno.make(f"{best['url']}/?token={get_token()}", error="m").terminal(compact=True, border=2)
+                url_for_phone = f"https://{best['ip']}:{https_server.port}" if https_server else best["url"]
+                print(f"\n Scan with a phone camera to open {url_for_phone}\n")
+                segno.make(f"{url_for_phone}/?token={get_token()}", error="m").terminal(compact=True, border=2)
                 print()
         except Exception:
             pass
+    if https_server:
+        print(f"\n HTTPS (best for phones and other computers): port {https_server.port}")
+        for _, ip in addresses:
+            print(f"   https://{ip}:{https_server.port}")
+        print(" A browser warns once until NavTime's certificate (/ca.crt) is installed on it.")
+    else:
+        print(f" {https_note}")
     print(f" Access token for other devices: {get_token()}")
     print(" Close this window (or press Ctrl+C) to quit.")
     print("=" * 56)
@@ -1166,14 +1237,18 @@ def main(open_window=None):
         ).start()
 
     try:
-        from waitress import serve
-    except ImportError:
-        print("Waitress is not installed; using Flask's development server.")
-        app.run(host=host, port=port, debug=False)
-    else:
-        # Keep the X-Forwarded-* headers: waitress would delete them, and they are how NavTime
-        # tells a proxy or tunnel on this computer apart from the local window (is_local_request).
         try:
-            serve(app, host=host, port=port, threads=4, clear_untrusted_proxy_headers=False)
-        except ValueError:   # a waitress version that does not know the option
-            serve(app, host=host, port=port, threads=4)
+            from waitress import serve
+        except ImportError:
+            print("Waitress is not installed; using Flask's development server.")
+            app.run(host=host, port=port, debug=False)
+        else:
+            # Keep the X-Forwarded-* headers: waitress would delete them, and they are how NavTime
+            # tells a proxy or tunnel on this computer apart from the local window (is_local_request).
+            try:
+                serve(app, host=host, port=port, threads=4, clear_untrusted_proxy_headers=False)
+            except ValueError:   # a waitress version that does not know the option
+                serve(app, host=host, port=port, threads=4)
+    finally:
+        if https_server is not None:
+            https_server.stop()

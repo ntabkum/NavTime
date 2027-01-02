@@ -1,24 +1,49 @@
 # NavTime
 
-SMPTE LTC timecode generator with a browser interface. Version **1.2.8**.
+SMPTE LTC timecode generator with a browser interface. Version **1.1.0**.
 
 ## Run from source
     pip install -r requirements.txt
     python NavTime.py
 
+## HTTPS
+
+NavTime serves plain HTTP on port 5050 and HTTPS on port 5443 (or the next free port). Use the HTTPS address on phones and other computers: browsers only allow the audio-thread timecode generator on a secure page. Over plain HTTP a remote device still works, but a busy or backgrounded page can cause audio glitches. The Connect tab and its QR code use HTTPS unless you pick **Plain (HTTP)**.
+
+Running from source needs two packages for this: `pip install -r requirements.txt`.
+
+**The browser warning.** NavTime makes its own certificate, so each device warns once. You can continue past the warning, or install NavTime's certificate on the device from `https://<server-ip>:5443/ca.crt`:
+
+* **iPhone, iPad:** open the address in Safari and allow the download. Install it under Settings > Profile Downloaded, then turn it on under Settings > General > About > Certificate Trust Settings.
+* **Windows:** open the file, choose Install Certificate, and place it in Trusted Root Certification Authorities.
+* **macOS:** add it in Keychain Access and set it to Always Trust.
+* **Android:** Settings > Security > Install a certificate > CA certificate (the wording differs between phones).
+
+Install it only on devices you control. The certificate authority is limited to private network addresses and local names, and its private key (`ca.key`, in NavTime's settings folder) never leaves the server computer.
+
+**Tailscale without warnings.** Tailscale can give the server a certificate that devices already trust. Enable HTTPS certificates in your Tailscale admin console, run `tailscale serve --bg 5050` on the server, and open the `https://<computer>.<tailnet>.ts.net` address it prints. The access token is still required. Do not use `tailscale funnel`, which makes the page public.
+
+| Variable | Effect |
+|---|---|
+| `NAVA_HTTPS_PORT` | Preferred HTTPS port (default 5443) |
+| `NAVA_HTTPS=0` | Turn HTTPS off |
+
 ## How the code is organised
 
-The program is in two independent parts that meet at a small, fixed boundary.
+The program has an engine and a user interface that meet at a small, fixed boundary. The timecode code that runs inside a browser has its own file.
 
 | Part | Files | What it owns |
 |---|---|---|
-| **Engine** | `navtime_engine.py` | Timecode maths and the LTC encoder, the clock discipline loop, NTP and time server sync, server audio, the access token and sign-in, network and Tailscale detection, and the web API (`/api/...`). No HTML. |
+| **Engine** | `navtime_engine.py`, `navtime_https.py` | Timecode maths and the LTC encoder, the clock discipline loop, NTP and time server sync, server audio, the access token and sign-in, network and Tailscale detection, and the web API (`/api/...`). No HTML. |
 | **UI** | `navtime_ui.py`, `ui/`, `assets/` | The pages (`ui/index.html`, `ui/login.html`), styles (`ui/style.css`), themes (`ui/theme.js`), page behaviour (`ui/app.js`), the icons, and the code that opens the window. No timing logic. |
+| **Browser timecode** | `ui/ltc.js` | The generator a browser uses when it plays the LTC itself: encoder, clock discipline, audio output and clock sync. It does not touch the page. It sits in `ui/` only so that it is served to browsers. |
 | Entry point | `NavTime.py` | The name and version (the release workflow edits `APP_VERSION` here), and it starts the engine with the UI's window opener. |
 
 The boundary, so that either side can change on its own:
 
 * The UI reaches the engine only through the JSON API (`/api/...`). Change a field name or meaning there and the UI has to follow; anything else in the engine can change freely.
+* To change only how things look or behave on the page, leave `ui/ltc.js` alone. The functions `ui/app.js` uses from it are listed at the top of that file.
+* The LTC encoder and clock discipline exist twice, in `navtime_engine.py` and in `ui/ltc.js`. A change to LTC behaviour has to be made in both.
 * The engine calls only these UI functions: `render_index`, `render_login`, `send_ui_file`, `send_asset` and `open_window` (listed at the top of `navtime_ui.py`).
 
 Changing the look, layout, themes or wording means editing `ui/` only. Changing clock, NTP, audio or network behaviour means editing `navtime_engine.py` only. The `ui/` folder is read on each request, so when running from source a UI change shows up on reload without restarting.
