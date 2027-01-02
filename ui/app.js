@@ -232,13 +232,47 @@
             };
         }
 
+        // A device other than the server computer, playing its own audio with its own settings, is a
+        // separate generator. It never starts, stops or changes the server's, and the server's
+        // state never blocks it.
+        let soloRunning = false;
+
+        function ownGenerator() {
+            return soloRunning || (isRemoteClient && document.getElementById('audio_device').value === 'browser'
+                && document.getElementById('follow_mode').value === 'own');
+        }
+
+        async function startOwnGenerator(data) {
+            stopBrowserAudio(true);
+            followingServer = false;
+            holdDisplay = false;
+            data.solo = true;
+            try {
+                resetClockSync(deviceClockQuery(data));
+                await calibrateClock(6);
+                if (!clockInfo) throw new Error('Could not reach the server for the time.');
+                if (data.time_source === 'ntp' && data.ntp_max_stratum && !clockInfo.ok) {
+                    throw new Error((clockInfo.note || 'The NTP server gave no reply within the stratum limit')
+                        + '. Choose another server, or set NTP Stratum to Any.');
+                }
+                await startBrowserAudio(data);
+                startClockSync();
+                soloRunning = true;
+            } catch (err) {
+                soloRunning = false;
+                stopBrowserAudio();
+                alert(err.message);
+            }
+            if (lastStatus) updateStateUI(lastStatus);
+        }
+
         async function startGenerator(opts) {
             const restart = !!(opts && opts.restart);   // Save and Apply restarts; the Start button never does
             if (!restart) {
                 // Already running (here or on another device), or already following: Start does nothing.
                 // Only Stop ends the timecode.
                 if (browserRunning || followIntent) return;
-                try {
+                if (!ownGenerator()) try {
                     const cur = await (await fetch('/api/status', { cache: 'no-store' })).json();
                     // A device that follows the server may join a running generator; any other Start does nothing
                     if (cur.running && !followsServer()) { updateStateUI(cur); return; }
@@ -266,6 +300,8 @@
                 return;
             }
             followIntent = false;
+            if (data.audio_device === 'browser' && ownGenerator()) return startOwnGenerator(data);
+            soloRunning = false;
             followingServer = false;
             holdDisplay = false;
             stopBrowserAudio(true);
@@ -313,6 +349,11 @@
                 updateStateUI(await (await fetch('/api/status', { cache: 'no-store' })).json());
                 return;
             }
+            if (ownGenerator()) {      // stops this device only; the server's generator is left alone
+                soloRunning = false;
+                if (lastStatus) updateStateUI(lastStatus);
+                return;
+            }
             const tc = wasPlaying ? document.getElementById('tcDisplay').textContent : null;
             const res = await fetch('/api/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                                     body: JSON.stringify({ timecode: tc }) });
@@ -323,7 +364,8 @@
         // Automatically turn off generator and close socket/streams when browser/tab exits
         window.addEventListener('pagehide', () => {
             stopBrowserAudio();
-            if (!followingServer && !followIntent) navigator.sendBeacon('/api/stop');
+            // Only the server computer's own window ends the generator when it closes
+            if (!isRemoteClient && !followingServer && !followIntent) navigator.sendBeacon('/api/stop');
             // Local window closed: ask the server to quit (it waits a few seconds
             // so a page reload, which polls /api/status again, cancels the shutdown).
             if (!isRemoteClient) navigator.sendBeacon('/api/shutdown');
@@ -349,9 +391,10 @@
         function updateStateUI(st) {
             updateStartLabel();
             const badge = document.getElementById('statusBadge');
-            const active = st.running || browserRunning;
+            const own = ownGenerator();
+            const active = browserRunning || (!own && st.running);
             document.querySelector('.logo').classList.toggle('logo-on', !!active);
-            document.getElementById('startBtn').disabled = !!(browserRunning || followIntent || (st.running && !followsServer()));
+            document.getElementById('startBtn').disabled = !!(browserRunning || followIntent || (!own && st.running && !followsServer()));
             if (active) {
                 badge.className = 'status-badge running';
                 badge.textContent = browserRunning ? 'Running (This Device Audio)'
@@ -377,14 +420,18 @@
                     `Phase ${sign(dv.error * 1000, 1)} ms · rate ${sign(dv.slew * 1e6, 0)} ppm`;
             } else if (followIntent) {
                 text = 'Following server · waiting for it to start';
-            } else if (st.running && st.audio_device !== 'browser') {
+            } else if (!ownGenerator() && st.running && st.audio_device !== 'browser') {
                 text = `Phase ${sign(st.phase_error_ms, 1)} ms · rate ${sign(st.slew_ppm, 0)} ppm`;
             }
-            if (text && st.time_source === 'ntp') {
-                if (st.ntp_ok === false) {
-                    text += ' · ' + (st.ntp_note || 'NTP unreachable') + ', holding last offset';
-                } else if (st.ntp_stratum) {
-                    text += ' · NTP stratum ' + st.ntp_stratum;
+            // The NTP state shown belongs to whichever generator this screen is showing
+            const own = ownGenerator();
+            const usesNtp = own ? savedGen.time_source === 'ntp' : st.time_source === 'ntp';
+            const ntp = own ? clockInfo : { ok: st.ntp_ok, stratum: st.ntp_stratum, note: st.ntp_note };
+            if (text && usesNtp && ntp) {
+                if (ntp.ok === false) {
+                    text += ' · ' + (ntp.note || 'NTP unreachable') + ', holding last offset';
+                } else if (ntp.stratum) {
+                    text += ' · NTP stratum ' + ntp.stratum;
                 }
             }
             // The line keeps its space when empty, so the layout does not jump when it appears
@@ -405,7 +452,7 @@
         }
 
         async function postTimecode(text) {
-            try {
+            if (!ownGenerator()) try {
                 await fetch('/api/timecode', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                                body: JSON.stringify({ timecode: text }) });
             } catch (e) {}
@@ -424,7 +471,7 @@
 
         // Reset is offered while stopped in Manual Start Time
         function updateResetButton(st) {
-            const idle = !!st && !st.running && !browserRunning && !followIntent;
+            const idle = !!st && (ownGenerator() || !st.running) && !browserRunning && !followIntent;
             document.getElementById('resetTcBtn').hidden = !(idle && savedGen.time_source === 'manual' && !followsServer());
         }
 
@@ -436,7 +483,7 @@
                 lastStatus = st;
                 updateSummary();
                 updateStateUI(st);
-                if (!browserRunning) showIdleTimecode(st);
+                if (!browserRunning && !ownGenerator()) showIdleTimecode(st);
                 updateResetButton(st);
                 updateLockInfo(st);
             } catch (e) {}
@@ -556,6 +603,13 @@
             saveSettings();
             showTab('gen');
 
+            if (ownGenerator()) {      // this device's own generator: the server is not involved
+                if (browserRunning) await startGenerator({ restart: true });
+                else if (v.time_source === 'manual') await postTimecode(startTimecodeText());
+                showNote('Settings saved and applied to this device.');
+                return;
+            }
+
             // A running generator takes the new settings straight away
             let st = null;
             try { st = await (await fetch('/api/status', { cache: 'no-store' })).json(); } catch (e) {}
@@ -654,7 +708,9 @@
                 document.getElementById('scheme_select').value = scheme;
             }
             const port = scheme === 'https' ? httpsPort : netInfo.port;
-            const address = scheme + '://' + current.ip + ':' + port;
+            // Your own certificate is usually for a name, not an address
+            const host = scheme === 'https' ? (current.https_host || current.ip) : current.ip;
+            const address = scheme + '://' + host + ':' + port;
             netInfo.choices.forEach(c => {
                 const opt = document.createElement('option');
                 opt.value = c.ip;
@@ -667,13 +723,16 @@
             urlEl.textContent = address;
             const certLine = document.getElementById('certLine');
             certLine.hidden = !(httpsPort && scheme === 'https') || isRemoteClient;
+            const certHelp = netInfo.https_custom
+                ? 'Using your own certificate.'
+                : 'The other device warns once: choose to continue. To stop the warning, install https://' + current.ip + ':' + httpsPort + '/ca.crt on it.';
             certLine.textContent = httpsPort
-                ? 'The other device warns once: choose to continue. To stop the warning, install https://' + current.ip + ':' + httpsPort + '/ca.crt on it.'
+                ? ((netInfo.https_note ? netInfo.https_note + ' ' : '') + certHelp)
                 : (netInfo.https_note || '');
             if (!httpsPort && netInfo.https_note) certLine.hidden = isRemoteClient;
             copyBtn.hidden = false;
             const tsLine = document.getElementById('tsLine');
-            tsLine.hidden = !current.dns_name;
+            tsLine.hidden = !current.dns_name || (scheme === 'https' && netInfo.https_custom);
             tsLine.textContent = current.dns_name ? 'Or by name: ' + scheme + '://' + current.dns_name + ':' + port : '';
             const tsStatus = document.getElementById('tsStatus');
             const ts = netInfo.tailscale || {};
@@ -704,6 +763,10 @@
                 hint.textContent = current.vpn
                     ? 'Remote access: the other device needs ' + current.vpn + (current.vpn === 'Tailscale' ? ' running and signed in to the same account' : ' running and joined to the same network') + '. Then scan this code or open the address, from any network. The access token is still required, and the QR code carries it.'
                     : 'Scan with the iPhone or Android camera. The other device must be on the same network as this adapter. Other devices need the access token, which the QR code carries. Use a network you trust.';
+            }
+            // With your own certificate the address may not be this adapter's, so say what it needs
+            if (netInfo.https_custom && scheme === 'https' && host !== current.ip && !netInfo.local_only) {
+                hint.textContent = 'This address comes from your certificate and must lead to this computer. For a public address, forward TCP port ' + port + ' on your router to ' + current.ip + '. Other devices still need the access token.';
             }
             scheduleFit();
         }
@@ -886,7 +949,8 @@
         }
         // A fresh server in Manual Start Time: show the saved start time, not 00:00:00:00
         fetch('/api/status', { cache: 'no-store' }).then(r => r.json()).then(st => {
-            if (!st.running && savedGen.time_source === 'manual' && st.current_timecode === '00:00:00:00') {
+            if (savedGen.time_source === 'manual'
+                    && (ownGenerator() || (!st.running && st.current_timecode === '00:00:00:00'))) {
                 postTimecode(startTimecodeText());
             }
         }).catch(() => {});

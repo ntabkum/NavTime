@@ -9,7 +9,8 @@
 //   onLtcTimecode          set by the UI; receives each timecode as it is generated
 //   primeAudio(), discardPrimedAudio(), adoptPrimedAudio()
 //   startBrowserAudio(config, join), stopBrowserAudio(keepCtx), rejamAudio(t0)
-//   calibrateClock(count), startClockSync(), resetClockSync(), hasClockSync()
+//   calibrateClock(count), startClockSync(), resetClockSync(query), hasClockSync()
+//   deviceClockQuery(config), clockInfo    for a device with its own settings (config.solo)
 //   ltcPhase()             { error, slew } while this device is playing, otherwise null
 //   browserRunning, audioCtx (read only)
 //   realFps(), timecodeToFrame(), normalizeTimecode()
@@ -23,6 +24,8 @@
         let browserRunning = false;
         let ntpFromClient = 0;      // true (NTP) time minus this device's clock, seconds
         let clockSamples = [];
+        let clockQuery = '';        // '' = the server generator's clock, else this device's own time source
+        let clockInfo = null;       // health of that source, from the last reading
         let lastRtt = 0;
         let clockTimer = null;
         let disc = null;            // FrameDiscipline for browser audio
@@ -296,9 +299,10 @@
             for (let i = 0; i < count; i++) {
                 const t0 = Date.now() / 1000.0;
                 try {
-                    const res = await fetch('/api/clock', { cache: 'no-store' });
+                    const res = await fetch('/api/clock' + clockQuery, { cache: 'no-store' });
                     const j = await res.json();
                     if (typeof j.utc_offset_s === 'number') serverZoneSec = j.utc_offset_s;
+                    clockInfo = { ok: j.ntp_ok, stratum: j.ntp_stratum, note: j.ntp_note };
                     const t1 = Date.now() / 1000.0;
                     const rtt = t1 - t0;
                     if (!best || rtt < best.rtt) best = { off: j.time - (t0 + t1) / 2.0, rtt: rtt };
@@ -381,7 +385,7 @@
                     manualStartSod = startFrame / rfps;
                     manualT0 = trueNow();
                     // Tell the server, so devices that follow it count from the same moment
-                    fetch('/api/anchor', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    if (!config.solo) fetch('/api/anchor', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                            body: JSON.stringify({ t0: manualT0 }) }).catch(() => {});
                 }
             }
@@ -416,7 +420,7 @@
                 };
                 workletNode.connect(audioCtx.destination);
                 browserRunning = true;
-                if (!join) {
+                if (!join && !config.solo) {
                     reportTimer = setInterval(() => {
                         fetch('/api/report', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ timecode: outputTimecode }) }).catch(() => {});
@@ -454,7 +458,7 @@
 
             scriptNode.connect(audioCtx.destination);
             browserRunning = true;
-            if (!join) {
+            if (!join && !config.solo) {
                 reportTimer = setInterval(() => {
                     fetch('/api/report', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ timecode: outputTimecode }) }).catch(() => {});
@@ -486,7 +490,12 @@
 
         // ---- Small interface for the user interface ----
         function adoptPrimedAudio() { audioCtx = primedCtx; primedCtx = null; }
-        function resetClockSync() { clockSamples = []; }
+        // query picks the time source: none for the server generator's clock
+        function resetClockSync(query) { clockSamples = []; clockQuery = query || ''; clockInfo = null; }
+        function deviceClockQuery(cfg) {
+            return '?' + new URLSearchParams({ source: cfg.time_source, ntp_server: cfg.ntp_server,
+                                               stratum: cfg.ntp_max_stratum, url: cfg.time_server_url });
+        }
         function hasClockSync() { return clockSamples.length > 0; }
         // Keep following the server's clock for as long as the audio runs
         function startClockSync() { clockTimer = setInterval(() => calibrateClock(2), 10000); }
