@@ -190,9 +190,18 @@
         </div>
 
         <div id="panelConnect" role="tabpanel" aria-labelledby="tabConnBtn" class="tab-off" inert>
-            <div class="form-group">
-                <label for="nic_select">Network adapter</label>
-                <select id="nic_select" aria-describedby="connHint"></select>
+            <div class="conn-row">
+                <div class="form-group">
+                    <label for="nic_select">Network adapter</label>
+                    <select id="nic_select" aria-describedby="connHint"></select>
+                </div>
+                <div class="form-group" id="schemeGroup" hidden>
+                    <label for="scheme_select">Connection</label>
+                    <select id="scheme_select">
+                        <option value="https">Secure (HTTPS)</option>
+                        <option value="http">Plain (HTTP)</option>
+                    </select>
+                </div>
             </div>
             <div class="form-group" id="tokenGroup">
                 <label for="token_input">Access token for other devices</label>
@@ -209,6 +218,7 @@
                 <button type="button" class="ghost-btn" id="copyUrlBtn">Copy</button>
             </div>
             <p class="hint" id="connHint"></p>
+            <p class="hint" id="certLine" hidden></p>
             <p class="hint" id="tsLine" hidden></p>
             <p class="hint" id="tsStatus"></p>
         </div>
@@ -216,6 +226,7 @@
         </div><!-- .controls -->
     </div>
 
+    <script src="/ui/ltc.js?v={{ app_version }}"></script>
     <script src="/ui/app.js?v={{ app_version }}"></script>
 </body>
 </html>

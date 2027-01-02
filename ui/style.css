@@ -120,13 +120,17 @@
         #panelConnect { display: grid; gap: 0.7rem; justify-items: center; align-content: start; }
         @container (min-width: 22rem) {
             #panelConnect { grid-template-columns: 9.5rem minmax(0, 1fr); column-gap: 0.9rem; justify-items: stretch; }
-            #panelConnect > .form-group { grid-column: 1 / -1; }
+            #panelConnect > .form-group, #panelConnect > .conn-row { grid-column: 1 / -1; }
             #panelConnect > .qr-box { grid-column: 1; grid-row: 3 / span 5; width: 9.5rem; align-self: start; }
             #panelConnect > .url-row, #panelConnect > .hint { grid-column: 2; }
             #panelConnect > .hint { text-align: left; }
             #panelConnect > .url-row .url-text { text-align: left; font-size: 0.9rem; }
         }
         #panelConnect .form-group { width: 100%; }
+        .conn-row { display: flex; gap: 0.7rem; width: 100%; }
+        .conn-row > .form-group { flex: 1; min-width: 0; }
+        .conn-row > #schemeGroup { flex: 0 0 11.5rem; }
+        .conn-row > [hidden] { display: none; }
         #token_input { flex: 1; min-width: 0; }
         .qr-box { background: #fff; border-radius: 0.6rem; padding: 0.3rem; width: min(100%, 11rem); aspect-ratio: 1; display: flex; }
         .qr-box img { width: 100%; height: 100%; display: block; }
