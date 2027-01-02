@@ -627,6 +627,48 @@
             if (activeGen().time_source === 'manual') await postTimecode(startTimecodeText());
         }
 
+        // A generator that this device only watches (it is not playing it) reports its timecode with each
+        // status reading, four times a second. The display counts on between readings, so it moves at
+        // the frame rate instead of in steps.
+        let shownAnchor = null;
+
+        function anchorDisplay(st, readAt) {
+            shownAnchor = null;
+            if (!st || !st.running || holdDisplay || browserRunning || ownGenerator()) return false;
+            try {
+                const nominal = Math.round(st.fps), rfps = realFps(st.fps);
+                const drop = !!st.drop_frame && nominal === 30 && Math.abs(rfps - 30) > 1e-9;
+                const frame = timecodeToFrame(st.current_timecode, nominal, drop) + 0.5;
+                const old = lastAnchor;
+                // Keep the running count unless the reading disagrees with it by more than a frame and a half
+                if (old && old.runId === st.run_id && old.rfps === rfps && old.drop === drop
+                        && Math.abs(old.frame + (readAt - old.at) / 1000 * rfps - frame) <= 1.5) {
+                    shownAnchor = old;
+                } else {
+                    shownAnchor = lastAnchor = { runId: st.run_id, frame, at: readAt, rfps, nominal, drop };
+                }
+                return true;
+            } catch (e) {
+                return false;
+            }
+        }
+        let lastAnchor = null;
+
+        function renderAnchored() {
+            if (shownAnchor && (browserRunning || ownGenerator())) shownAnchor = null;
+            if (shownAnchor) {
+                const a = shownAnchor;
+                const n = Math.floor(a.frame + (performance.now() - a.at) / 1000 * a.rfps);
+                const p2 = (v) => String(v).padStart(2, '0');
+                const [h, m, sec, fr] = frameToTimecode(n, a.nominal, a.drop);
+                const text = `${p2(h)}:${p2(m)}:${p2(sec)}${a.drop ? ';' : ':'}${p2(fr)}`;
+                const el = document.getElementById('tcDisplay');
+                if (el.textContent !== text) el.textContent = text;
+            }
+            requestAnimationFrame(renderAnchored);
+        }
+        requestAnimationFrame(renderAnchored);
+
         function showIdleTimecode(st) {
             if (holdDisplay && st && st.running) return;
             holdDisplay = false;
@@ -641,8 +683,10 @@
 
         async function pollStatus() {
             try {
+                const sentAt = performance.now();
                 const res = await fetch('/api/status');
                 const st = await res.json();
+                const readAt = (sentAt + performance.now()) / 2;
                 if (followIntent) await followTick(st);
                 if (controlsServer() && followIntent && controlJoined && !st.running) {
                     // The server was stopped (here, or from another device): this device stops with it
@@ -657,7 +701,7 @@
                 lastStatus = st;
                 updateSummary();
                 updateStateUI(st);
-                if (!browserRunning && !ownGenerator()) showIdleTimecode(st);
+                if (!browserRunning && !ownGenerator() && !anchorDisplay(st, readAt)) showIdleTimecode(st);
                 updateResetButton(st);
                 updateLockInfo(st);
             } catch (e) {}
