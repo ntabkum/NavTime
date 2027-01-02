@@ -96,11 +96,12 @@ state = {
     "manual_start_sod": 0.0,   # Manual Start Time as seconds into the day
     "manual_t0": 0.0,          # true time (epoch s) at which the timecode equals manual_start_sod
     "run_id": 0,               # counts Start presses, so devices that follow can tell a restart
-    "host_config": None,       # the server computer's saved timecode settings (POST /api/config)
+    "host_config": None,       # the settings shared by the server's window and the devices that control it
+    "config_rev": 0,           # counts changes to host_config, so every window can tell when to reload it
 }
 
 HOST_CONFIG_KEYS = ("time_source", "ntp_server", "ntp_max_stratum", "time_server_url", "fps",
-                    "drop_frame", "manual_start", "timezone", "offset_seconds")
+                    "drop_frame", "manual_start", "timezone", "offset_seconds", "audio_device")
 
 audio_thread = None
 _ltc_level = 1.0
@@ -872,10 +873,34 @@ def get_version():
     return jsonify({"name": APP_NAME, "version": APP_VERSION})
 
 
+_last_report = 0.0     # when a device last reported the timecode it is playing
+
+
+def estimate_browser_timecode():
+    """The timecode of a generator that is played in browsers, worked out from its timeline. Used while
+    no device reports it (for example, when a remote device started it), so that the server's own
+    window still shows the running timecode."""
+    fps = state["fps"]
+    rfps = real_fps(fps)
+    nominal = int(round(fps))
+    drop = bool(state["drop_frame"]) and nominal == 30 and rfps != 30.0
+    now = time.time() + state["clock_offset"]
+    if state["time_source"] == "manual":
+        target = (state["manual_start_sod"] + (now - state["manual_t0"])) % 86400.0
+    else:
+        tz = get_tz(state["timezone"]) if state["time_source"] == "ntp" else None
+        dt = datetime.datetime.fromtimestamp(now, tz=tz)
+        target = dt.hour * 3600 + dt.minute * 60 + dt.second + dt.microsecond / 1_000_000.0
+    h, m, sec, f = frame_to_timecode(int(target * rfps), nominal, drop)
+    return f"{h:02d}:{m:02d}:{sec:02d}{';' if drop else ':'}{f:02d}"
+
+
 @app.route("/api/status")
 def get_status():
     if is_local_request():
         cancel_shutdown()  # a live local page (or a reload) keeps the server running
+    if state["running"] and state["audio_device"] == "browser" and time.time() - _last_report > 1.5:
+        state["current_timecode"] = estimate_browser_timecode()
     return jsonify(state)
 
 
@@ -890,12 +915,6 @@ def start_generator():
     if not isinstance(req_data, dict):
         return jsonify({"error": "The request must be a JSON object"}), 400
     audio_device = req_data.get("audio_device", "default")
-
-    # Another device starting the output on this computer is a remote Start button: the timecode
-    # settings are this computer's, whatever the other device has in its own form
-    if not is_local_request() and audio_device != "browser":
-        host = state["host_config"] or {k: state[k] for k in HOST_CONFIG_KEYS}
-        req_data = dict(host, audio_device=audio_device)
 
     restart = bool(req_data.get("restart"))   # Save and Apply while the generator is running
     if state["running"] and not restart:
@@ -1007,14 +1026,23 @@ def start_generator():
 
 @app.route("/api/config", methods=["POST"])
 def set_host_config():
-    """The server computer's window reports its saved settings, for remote Start."""
-    if not is_local_request():
-        return jsonify({"error": "Only the computer running NavTime can change its settings"}), 403
+    """The timecode settings shared by the server's window and the devices that follow and control it."""
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return jsonify({"error": "The request must be a JSON object"}), 400
-    state["host_config"] = {k: body[k] for k in HOST_CONFIG_KEYS if k in body}
-    return jsonify({"ok": True})
+    shared = {}
+    for key in HOST_CONFIG_KEYS:
+        if key not in body:
+            continue
+        value = body[key]
+        ok = (isinstance(value, str) and len(value) <= 200) or isinstance(value, bool) or (
+            isinstance(value, (int, float)) and math.isfinite(value))
+        if not ok:
+            return jsonify({"error": f"Invalid value for {key}"}), 400
+        shared[key] = value
+    state["host_config"] = shared
+    state["config_rev"] += 1
+    return jsonify({"ok": True, "rev": state["config_rev"]})
 
 
 @app.route("/api/anchor", methods=["POST"])
@@ -1053,9 +1081,11 @@ def stop_generator():
 def report_timecode():
     """The device playing the timecode in its browser reports it, so the server's own record
     (shown by devices that are not playing, and held after Stop) stays current."""
+    global _last_report
     tc = str((request.get_json(silent=True) or {}).get("timecode", ""))
     if state["running"] and state["audio_device"] == "browser" and TIMECODE_RE.match(tc):
         state["current_timecode"] = tc
+        _last_report = time.time()
     return jsonify({"ok": True})
 
 

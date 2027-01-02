@@ -8,9 +8,11 @@ SMPTE LTC timecode generator with a browser interface. Version **1.1.0**.
 
 ## Follow the server, or own settings
 
-A phone or computer set to **Follow the server** plays the server's timecode. Set to **own settings** with browser audio, it is a separate generator: **Start**, **Stop**, **Save and Apply** and closing the page affect that device only, and it can use its own time source while the server uses another. NTP and time server sources are still measured by the server computer, so the device needs to stay connected to keep correcting its clock.
+Another device always plays through its own output (its speakers, headphones or whatever is connected to it), never through the server computer. Its **Timecode on this device** setting has three choices:
 
-With the output set to **the server** (host audio), another device is a remote **Start** / **Stop** button for the server: it uses the server computer's saved timecode settings, shows the server's timecode and changes no settings. A remote **Stop** also ends the timecode the server computer is playing in its own window.
+- **Follow the server** plays the server's timecode. The device's Start and Stop only join and leave; the server keeps running.
+- **Use this device's own settings** is a separate generator. **Start**, **Stop**, **Save and Apply** and closing the page affect that device only, and it can use its own time source while the server uses another. NTP and time server sources are still measured by the server computer, so the device needs to stay connected to keep correcting its clock.
+- **Follow and Control** plays the server's timecode and also works the server. Start, Stop and the timecode settings are shared with the server: Start starts the server's generator (a generator that is already running is joined, not restarted), Stop stops it for everyone, and Save and Apply changes the server's settings and restarts it if it is running. The server's own window and every other controlling device show the same settings. The device's Time Offset stays its own. Where the server computer itself plays the audio, set its **Audio Output Device** to a host device; a window playing in its own browser stops and restarts with the server.
 
 ## HTTPS
 
@@ -103,11 +105,11 @@ Notes:
 - Timing over a long distance: the clock offset of a remote device is only as good as the round trip allows (up to half the round-trip time, with the fastest of 5 trips kept). Tailscale can relay through a distant server when two devices cannot connect directly, which adds delay. For frame-accurate sync between sites, run one NavTime per site on the same NTP source.
 
 ## Follow the server
-On the Generator tab, **Timecode on this device** (shown for Browser Audio) offers *Follow the server*
-(the default on a phone or tablet) or *Use this device's own settings*. A follower joins the generator
+On the Generator tab, **Timecode on this device** offers *Follow the server* (the default on a phone or
+tablet), *Use this device's own settings* or *Follow and Control* (see above). A follower joins the generator
 that is already running: same frame rate, counting mode, time source and time zone, and for Manual Start
 Time the same starting moment, so every device shows the same timecode. Stopping or closing a follower
-leaves the server running. If nothing is running yet, the device starts the generator with its own settings.
+leaves the server running. If nothing is running yet, a follower waits and joins when the server starts.
 
 ## Build the apps
 Releases are built by GitHub Actions (`.github/workflows/build.yml`) for
