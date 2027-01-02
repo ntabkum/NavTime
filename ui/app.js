@@ -367,6 +367,53 @@
             }
         }
 
+        // A device that follows the server plays a run that another device starts, without a tap on Start.
+        // Browsers only let a page make sound after the person has touched it, so the first tap or click
+        // on the page gets the audio ready (phones need the audio to be set up during a tap). Runs that
+        // are already going at that moment, and one that this device left with Stop, are joined with Start.
+        let armed = false;
+        let armedRunId;          // undefined until the first status reading after the audio is ready
+        let leftRunId = -1;      // the run that this device stopped following
+
+        function armAudio() {
+            if (!isRemoteClient || !joinsServer()) return;
+            if (!audioCtx && !primedCtx) primeAudio();     // again after an audio engine was closed
+            if (!armed) { armed = true; armedRunId = undefined; }
+        }
+        document.addEventListener('pointerdown', armAudio, true);
+        document.addEventListener('keydown', armAudio, true);
+
+        async function autoFollow(st) {
+            if (!armed || !isRemoteClient || !joinsServer() || browserRunning || followIntent || joining) return;
+            if (armedRunId === undefined) { armedRunId = st.run_id; return; }
+            if (!st.running || st.run_id === armedRunId || st.run_id === leftRunId) return;
+            followIntent = true;
+            followSig = '';
+            resetClockSync();
+            await followTick(st);
+            if (audioCtx && audioCtx.state !== 'running') {
+                showNote('The server started the timecode. Tap the screen to start the audio.');
+                document.addEventListener('pointerdown', () => { if (audioCtx) audioCtx.resume(); }, { once: true });
+            }
+        }
+
+        // The server's own window, with its audio on "This device", plays the timecode when another
+        // device starts it, as it does when it is started here. A window that the browser does not let
+        // start audio by itself plays as soon as it is clicked.
+        async function autoPlayHere(st) {
+            if (isRemoteClient || browserRunning || followIntent || followingServer || joining || startingLocal) return;
+            if (!st.running || st.audio_device !== 'browser' || localRunId === st.run_id) return;
+            if (document.getElementById('audio_device').value !== 'browser') return;
+            localRunId = st.run_id;
+            await joinServer(st);
+            followingServer = false;
+            controlJoined = false;
+            if (audioCtx && audioCtx.state !== 'running') {
+                showNote('Another device started the timecode. Click this window to start the audio.');
+                document.addEventListener('pointerdown', () => { if (audioCtx) audioCtx.resume(); }, { once: true });
+            }
+        }
+
         // Follow and Control: Start is the server's Start. A generator that is already running is
         // joined, never restarted.
         async function startServerForControl() {
@@ -493,7 +540,7 @@
 
         async function stopGenerator() {
             const wasPlaying = browserRunning;   // this device was playing the timecode
-            stopBrowserAudio();
+            stopBrowserAudio(joinsServer());     // a device that follows keeps its audio ready for the next run
             if (controlsServer()) {    // Follow and Control: Stop is the server's Stop
                 followIntent = false;
                 followingServer = false;
@@ -506,6 +553,7 @@
             }
             if (followIntent || followingServer) {
                 // This device only follows: stopping it leaves the server's generator running
+                if (lastStatus) leftRunId = lastStatus.run_id;
                 followIntent = false;
                 followingServer = false;
                 holdDisplay = true;     // keep the last timecode on screen while the server runs on
@@ -693,9 +741,11 @@
                     followIntent = false;
                     followingServer = false;
                     controlJoined = false;
-                    stopBrowserAudio();
+                    stopBrowserAudio(true);      // keeps the audio ready for the next run
                 }
                 await obeyRemoteChange(st);
+                await autoPlayHere(st);
+                await autoFollow(st);
                 adoptSharedConfig(st);
                 if (!isRemoteClient && !st.host_config && !publishing) publishHostConfig();
                 lastStatus = st;
@@ -1068,6 +1118,7 @@
             sel.addEventListener('change', () => {
                 try { localStorage.setItem(FOLLOW_KEY, sel.value); } catch (e) {}
                 writeGenFields(activeGen());     // this device's own settings, or the server's
+                armAudio();
                 updateStartLabel();
                 updateSummary();
                 if (lastStatus) updateStateUI(lastStatus);
