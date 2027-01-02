@@ -242,6 +242,35 @@
                 && document.getElementById('follow_mode').value === 'own');
         }
 
+        // Another device with its output set to the server is a remote Start / Stop button for the
+        // server's generator. It uses the server's settings and changes none of them.
+        function remoteControl() {
+            return isRemoteClient && !soloRunning && document.getElementById('audio_device').value !== 'browser';
+        }
+
+        // The server computer tells the engine its saved settings, so a remote Start uses them
+        function publishHostConfig() {
+            if (isRemoteClient) return;
+            const v = savedGen;
+            fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    time_source: v.time_source, ntp_server: v.ntp_server, time_server_url: v.time_server_url,
+                    ntp_max_stratum: parseInt(v.ntp_max_stratum, 10) || 0, fps: parseFloat(v.fps),
+                    drop_frame: v.drop_frame === 'true', manual_start: v.manual_start, timezone: v.timezone,
+                    offset_seconds: parseFloat(document.getElementById('offset_seconds').value) || 0
+                }) }).catch(() => {});
+        }
+
+        // The run this window is playing itself, so that a remote Stop ends it here too
+        let localRunId = 0;
+
+        function obeyRemoteStop(st) {
+            if (isRemoteClient || !browserRunning || followingServer || followIntent || !localRunId) return;
+            const stopped = st.run_id >= localRunId && !st.running;
+            const replaced = st.run_id > localRunId && st.audio_device !== 'browser';
+            if (stopped || replaced) { localRunId = 0; stopBrowserAudio(); }
+        }
+
         async function startOwnGenerator(data) {
             stopBrowserAudio(true);
             followingServer = false;
@@ -322,6 +351,7 @@
             if (data.audio_device === 'browser') {
                 try {
                     resetClockSync();
+                    localRunId = result.run_id;
                     await calibrateClock(6);
                     await startBrowserAudio(data);
                     // Keep following the server's NTP clock for as long as it runs
@@ -380,8 +410,10 @@
 
         // Following the server never starts a generator on this device, it only joins the server's
         function updateStartLabel() {
-            const following = followsServer();
+            const remote = remoteControl();
+            const following = followsServer() || remote;     // either way the server's settings apply
             document.getElementById('startBtn').textContent = following ? 'Start' : 'Start Generator';
+            document.getElementById('offset_seconds').closest('.form-group').hidden = remote;
             // A device that follows the server uses the server's timecode settings, so the Timecode
             // settings and the Reset button have no meaning for it
             document.getElementById('timecodeSection').hidden = following;
@@ -472,7 +504,7 @@
         // Reset is offered while stopped in Manual Start Time
         function updateResetButton(st) {
             const idle = !!st && (ownGenerator() || !st.running) && !browserRunning && !followIntent;
-            document.getElementById('resetTcBtn').hidden = !(idle && savedGen.time_source === 'manual' && !followsServer());
+            document.getElementById('resetTcBtn').hidden = !(idle && savedGen.time_source === 'manual' && !followsServer() && !remoteControl());
         }
 
         async function pollStatus() {
@@ -480,6 +512,8 @@
                 const res = await fetch('/api/status');
                 const st = await res.json();
                 if (followIntent) await followTick(st);
+                obeyRemoteStop(st);
+                if (!isRemoteClient && !st.host_config) publishHostConfig();
                 lastStatus = st;
                 updateSummary();
                 updateStateUI(st);
@@ -546,13 +580,15 @@
 
         function updateSummary() {
             const line = document.getElementById('summaryLine');
-            const following = document.getElementById('audio_device').value === 'browser' &&
-                document.getElementById('follow_mode').value === 'follow';
+            const remote = remoteControl();
+            const following = remote || followsServer();
             let text, hidden = false;
             if (following) {
-                // This device uses the server's settings: show the frame rate the server is generating
-                const st = lastStatus;
-                if (st && st.running) {
+                // This device uses the server's settings: show the server's frame rate. A remote
+                // Start button shows it before the server runs too, as that is what it will start.
+                let st = lastStatus;
+                if (remote && st && !st.running && st.host_config) st = st.host_config;
+                if (st && (remote || st.running)) {
                     text = 'Server: ' + st.fps + ' fps';
                     if (Math.abs(st.fps - 29.97) < 0.01) text += st.drop_frame ? ' DF' : ' NDF';
                 } else {
@@ -602,6 +638,12 @@
             try { localStorage.setItem(GEN_KEY, JSON.stringify(savedGen)); } catch (e) {}
             saveSettings();
             showTab('gen');
+            publishHostConfig();
+
+            if (remoteControl()) {     // the timecode settings belong to the server computer
+                showNote('Settings saved. Start and Stop use the server\u2019s timecode settings.');
+                return;
+            }
 
             if (ownGenerator()) {      // this device's own generator: the server is not involved
                 if (browserRunning) await startGenerator({ restart: true });
@@ -928,7 +970,10 @@
                 const saved = localStorage.getItem(OFFSET_KEY);
                 if (saved !== null && isFinite(parseFloat(saved))) el.value = saved;
             } catch (e) {}
-            el.addEventListener('change', () => { try { localStorage.setItem(OFFSET_KEY, el.value); } catch (e) {} });
+            el.addEventListener('change', () => {
+                try { localStorage.setItem(OFFSET_KEY, el.value); } catch (e) {}
+                publishHostConfig();
+            });
         })();
         updateSummary();
         initSettingsUI();
@@ -950,7 +995,7 @@
         // A fresh server in Manual Start Time: show the saved start time, not 00:00:00:00
         fetch('/api/status', { cache: 'no-store' }).then(r => r.json()).then(st => {
             if (savedGen.time_source === 'manual'
-                    && (ownGenerator() || (!st.running && st.current_timecode === '00:00:00:00'))) {
+                    && (ownGenerator() || (!isRemoteClient && !st.running && st.current_timecode === '00:00:00:00'))) {
                 postTimecode(startTimecodeText());
             }
         }).catch(() => {});
