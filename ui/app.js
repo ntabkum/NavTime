@@ -191,7 +191,7 @@
             const devices = await res.json();
 
             select.innerHTML = `
-                <option value="browser">This Device / Browser Audio (Recommended for Remote)</option>
+                <option value="browser">This Device / Browser Audio</option>
                 <option value="default">Host Server Default Audio (Server PC Out)</option>
             `;
 
