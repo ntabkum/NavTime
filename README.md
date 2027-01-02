@@ -6,6 +6,12 @@ SMPTE LTC timecode generator with a browser interface. Version **1.1.0**.
     pip install -r requirements.txt
     python NavTime.py
 
+## Follow the server, or own settings
+
+A phone or computer set to **Follow the server** plays the server's timecode. Set to **own settings** with browser audio, it is a separate generator: **Start**, **Stop**, **Save and Apply** and closing the page affect that device only, and it can use its own time source while the server uses another. NTP and time server sources are still measured by the server computer, so the device needs to stay connected to keep correcting its clock.
+
+With the output set to **the server** (host audio), another device is a remote **Start** / **Stop** button for the server: it uses the server computer's saved timecode settings, shows the server's timecode and changes no settings. A remote **Stop** also ends the timecode the server computer is playing in its own window.
+
 ## HTTPS
 
 NavTime serves plain HTTP on port 5050 and HTTPS on port 5443 (or the next free port). Use the HTTPS address on phones and other computers: browsers only allow the audio-thread timecode generator on a secure page. Over plain HTTP a remote device still works, but a busy or backgrounded page can cause audio glitches. The Connect tab and its QR code use HTTPS unless you pick **Plain (HTTP)**.
@@ -20,6 +26,24 @@ Running from source needs two packages for this: `pip install -r requirements.tx
 * **Android:** Settings > Security > Install a certificate > CA certificate (the wording differs between phones).
 
 Install it only on devices you control. The certificate authority is limited to private network addresses and local names, and its private key (`ca.key`, in NavTime's settings folder) never leaves the server computer.
+
+**Your own certificate.** Put two PEM files in NavTime's settings folder and restart NavTime:
+
+* `custom.crt`: your certificate, followed by any intermediate certificates
+* `custom.key`: its private key, without a password
+
+The settings folder is `%APPDATA%\NavTime` on Windows, `~/Library/Application Support/NavTime` on macOS and `~/.config/NavTime` on Linux. You can point `NAVA_TLS_CERT` and `NAVA_TLS_KEY` at the files instead.
+
+The QR code and Connect tab then use the name in the certificate, or its IP address if it has no name, such as a certificate for your WAN IP. That name or address must lead to the server. For a wildcard certificate NavTime uses `<computer name>.<domain>`; to choose another name, write it in `custom_host.txt` in the same folder or set `NAVA_TLS_HOST`. A renewed certificate is picked up within a minute, without a restart. If the files cannot be used, NavTime falls back to its own certificate and says why on the Connect tab.
+
+To convert a `.pfx` file (each command asks for its password):
+
+```
+openssl pkcs12 -in my.pfx -nokeys -out custom.crt
+openssl pkcs12 -in my.pfx -nocerts -nodes -out custom.key
+```
+
+**Access by WAN IP.** Forward TCP port 5443 on your router to the server, using the same port number outside and in. Do not forward port 5050: plain HTTP would send the access token unencrypted. Use a long token (up to 32 characters), and limit the allowed source addresses on the router if it can. Devices on your own network need the router to support NAT loopback to use the WAN address. Tailscale or ZeroTier avoid opening a port at all.
 
 **Tailscale without warnings.** Tailscale can give the server a certificate that devices already trust. Enable HTTPS certificates in your Tailscale admin console, run `tailscale serve --bg 5050` on the server, and open the `https://<computer>.<tailnet>.ts.net` address it prints. The access token is still required. Do not use `tailscale funnel`, which makes the page public.
 
@@ -87,7 +111,8 @@ leaves the server running. If nothing is running yet, the device starts the gene
 
 ## Build the apps
 Releases are built by GitHub Actions (`.github/workflows/build.yml`) for
-**macOS 15**, **macOS latest** (both Apple Silicon) and **Windows x64**.
+**macOS 15**, **macOS latest** (both Apple Silicon), **macOS 15 Intel** and **Windows x64**.
+To run from source on an Intel Mac, install with `pip install --only-binary=cryptography -r requirements.txt`.
 
 The workflow never starts by itself: committing, pushing or tagging does nothing.
 

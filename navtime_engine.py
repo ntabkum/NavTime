@@ -96,7 +96,11 @@ state = {
     "manual_start_sod": 0.0,   # Manual Start Time as seconds into the day
     "manual_t0": 0.0,          # true time (epoch s) at which the timecode equals manual_start_sod
     "run_id": 0,               # counts Start presses, so devices that follow can tell a restart
+    "host_config": None,       # the server computer's saved timecode settings (POST /api/config)
 }
+
+HOST_CONFIG_KEYS = ("time_source", "ntp_server", "ntp_max_stratum", "time_server_url", "fps",
+                    "drop_frame", "manual_start", "timezone", "offset_seconds")
 
 audio_thread = None
 _ltc_level = 1.0
@@ -292,12 +296,14 @@ def record_clock_offset(offset, delay):
     state["last_sync"] = time.time()
 
 
-def sync_external_clock(quick=False):
-    """Measure how far the chosen time source is ahead of this PC's clock."""
-    source = state["time_source"]
+def measure_time_source(source, ntp_server, max_stratum, url, quick=False):
+    """Measure how far a time source is ahead of this PC's clock. Changes nothing.
+
+    Returns {"sample": (offset, delay) or None, "ok": bool, "stratum": int or None, "note": str};
+    a stratum of None after a failure means there is no new stratum to report."""
+    result = {"sample": None, "ok": True, "stratum": None, "note": ""}
     if source == "ntp":
         client = ntplib.NTPClient()
-        max_stratum = int(state["ntp_max_stratum"] or 0)
         strict = max_stratum > 0
         best = None
         good = 0
@@ -308,7 +314,7 @@ def sync_external_clock(quick=False):
         want = 1 if quick else NTP_SAMPLES
         for i in range(attempts):
             try:
-                r = client.request(state["ntp_server"], version=3, timeout=1.5)
+                r = client.request(ntp_server, version=3, timeout=1.5)
             except Exception:
                 break
             if r.stratum < 1 or r.stratum > 15:        # 0 = server refused or not synchronised; 16 = unsynchronised
@@ -324,25 +330,24 @@ def sync_external_clock(quick=False):
             if not quick:
                 time.sleep(0.15)
         if best is None:
-            state["ntp_ok"] = False
+            result["ok"] = False
             if rejected is not None and strict and 1 <= rejected <= 15:
-                state["ntp_stratum"] = rejected
+                result["stratum"] = rejected
                 limit = "stratum 1" if max_stratum == 1 else "stratum 1 or 2"
-                state["ntp_note"] = f"{state['ntp_server']} is stratum {rejected}, not {limit}"
+                result["note"] = f"{ntp_server} is stratum {rejected}, not {limit}"
             elif rejected is not None:
-                state["ntp_note"] = f"{state['ntp_server']} is not giving a usable time (stratum {rejected})"
+                result["note"] = f"{ntp_server} is not giving a usable time (stratum {rejected})"
             else:
-                state["ntp_note"] = f"{state['ntp_server']} could not be reached"
+                result["note"] = f"{ntp_server} could not be reached"
         else:
-            state["ntp_stratum"] = best.stratum
-            state["ntp_note"] = ""
-            record_clock_offset(best.offset, best.delay)  # offset already corrects for network delay
-    elif source == "server" and state["time_server_url"]:
+            result["stratum"] = best.stratum
+            result["sample"] = (best.offset, best.delay)   # offset already corrects for network delay
+    elif source == "server" and url:
         best = None
         for i in range(1 if quick else NTP_SAMPLES):
             try:
                 t0 = time.time()
-                data = requests.get(state["time_server_url"], timeout=1.0).json()
+                data = requests.get(url, timeout=1.0).json()
                 t1 = time.time()
                 server_time = float(data.get("time", data.get("timestamp")))
             except Exception:
@@ -352,15 +357,82 @@ def sync_external_clock(quick=False):
             if i < NTP_SAMPLES - 1 and not quick:
                 time.sleep(0.15)
         if best is None:
-            state["ntp_ok"] = False
+            result["ok"] = False
         else:
-            record_clock_offset(*best)
-    else:
+            result["sample"] = best
+    return result
+
+
+def sync_external_clock(quick=False):
+    """Measure the generator's chosen time source and apply it to the generator's clock."""
+    source = state["time_source"]
+    if not (source == "ntp" or (source == "server" and state["time_server_url"])):
         _offset_history.clear()
         state["clock_offset"] = 0.0
         state["ntp_ok"] = True
         state["ntp_stratum"] = None
         state["ntp_note"] = ""
+        return
+    m = measure_time_source(source, state["ntp_server"], int(state["ntp_max_stratum"] or 0),
+                            state["time_server_url"], quick)
+    if m["stratum"] is not None:
+        state["ntp_stratum"] = m["stratum"]
+    if source == "ntp":
+        state["ntp_note"] = m["note"]
+    if m["sample"] is None:
+        state["ntp_ok"] = False
+    else:
+        record_clock_offset(*m["sample"])
+
+
+# ---- Time sources for devices that generate their own timecode ----
+# A device set to "own settings" may use a different source from the generator here, so its
+# source is measured separately and kept separately.
+DEVICE_SOURCE_LIMIT = 32        # different sources remembered at once
+_device_sources = {}
+_device_lock = threading.Lock()
+
+
+def _refresh_device_source(entry, key):
+    m = measure_time_source(*key)
+    if m["sample"] is not None:
+        entry["history"] = (entry["history"] + [m["sample"][0]])[-5:]
+        entry["offset"] = sorted(entry["history"])[len(entry["history"]) // 2]
+    entry.update(ok=m["ok"], note=m["note"], when=time.time())
+    if m["stratum"] is not None:
+        entry["stratum"] = m["stratum"]
+
+
+def device_time_source(source, ntp_server, max_stratum, url):
+    """Offset and health of a device's time source. Only the first request waits for a
+    measurement; later ones get the last value while it is renewed in the background."""
+    if not (source == "ntp" or (source == "server" and url)):
+        return {"offset": 0.0, "ok": True, "stratum": None, "note": ""}   # this PC's clock
+    key = (source, ntp_server, max_stratum, url)
+    with _device_lock:
+        entry = _device_sources.get(key)
+        if entry is None:
+            if len(_device_sources) >= DEVICE_SOURCE_LIMIT:
+                del _device_sources[min(_device_sources, key=lambda k: _device_sources[k]["when"])]
+            entry = _device_sources[key] = {"offset": 0.0, "history": [], "ok": False, "stratum": None,
+                                            "note": "", "when": 0.0, "lock": threading.Lock()}
+    age = time.time() - entry["when"]
+    stale = age >= (SYNC_INTERVAL if entry["ok"] else 5.0)
+    if stale and entry["lock"].acquire(blocking=not entry["history"]):
+        if entry["history"]:
+            def renew():
+                try:
+                    _refresh_device_source(entry, key)
+                finally:
+                    entry["lock"].release()
+            threading.Thread(target=renew, daemon=True).start()
+        else:
+            try:
+                if time.time() - entry["when"] >= 5.0:
+                    _refresh_device_source(entry, key)
+            finally:
+                entry["lock"].release()
+    return entry
 
 
 def clock_sync_loop():
@@ -716,12 +788,27 @@ def get_devices():
 
 @app.route("/api/clock")
 def get_clock():
-    """Best estimate of true time (NTP-corrected). Browsers poll this to stay in step."""
+    """Best estimate of true time (NTP-corrected). Browsers poll this to stay in step.
+
+    Without arguments this is the generator's clock. A device with its own settings passes
+    ?source=pc|ntp|server (with ntp_server, stratum, url) to get the time of its own source."""
+    source = request.args.get("source")
+    if source is None:
+        offset, ok = state["clock_offset"], state["ntp_ok"]
+        stratum, note = state["ntp_stratum"], state["ntp_note"]
+    else:
+        try:
+            max_stratum = max(0, min(2, int(request.args.get("stratum", 0))))
+        except ValueError:
+            max_stratum = 0
+        got = device_time_source(source, request.args.get("ntp_server", "").strip()[:253] or "pool.ntp.org",
+                                 max_stratum, request.args.get("url", "")[:2000])
+        offset, ok, stratum, note = got["offset"], got["ok"], got["stratum"], got["note"]
     return jsonify({
-        "time": time.time() + state["clock_offset"],
-        "ntp_ok": state["ntp_ok"],
-        "ntp_stratum": state["ntp_stratum"],
-        "ntp_note": state["ntp_note"],
+        "time": time.time() + offset,
+        "ntp_ok": ok,
+        "ntp_stratum": stratum,
+        "ntp_note": note,
         "sync_delay_ms": state["sync_delay_ms"],
         "utc_offset_s": datetime.datetime.now().astimezone().utcoffset().total_seconds(),
     })
@@ -730,8 +817,8 @@ def get_clock():
 @app.route("/ca.crt")
 def ca_certificate():
     """Install this on a device to remove its browser warning for NavTime's HTTPS address."""
-    if https_server is None:
-        return jsonify({"error": "HTTPS is not running"}), 404
+    if https_server is None or https_server.custom is not None:
+        return jsonify({"error": "There is no NavTime certificate to install"}), 404
     try:
         with open(https_server.ca_path, "rb") as f:
             data = f.read()
@@ -747,10 +834,14 @@ def network_info():
     if https_server is not None and is_local_request():
         https_server.refresh()     # a new network gets a certificate without a restart
     choices = network_choices()
+    if https_server is not None:
+        for c in choices:
+            c["https_host"] = https_server.url_host(c["ip"])
     return jsonify({
+        "https_custom": bool(https_server and https_server.custom),
         "port": SERVER_PORT,
         "https_port": https_server.port if https_server else None,
-        "https_note": https_note,
+        "https_note": https_server.note if https_server else https_note,
         "local_only": all(c["loopback"] for c in choices),
         "qr_available": segno is not None,
         "choices": choices,
@@ -769,7 +860,7 @@ def network_qr():
     buf = io.BytesIO()
     base = f"http://{ip}:{SERVER_PORT}"
     if https_server is not None and request.args.get("scheme") == "https":
-        base = f"https://{ip}:{https_server.port}"
+        base = f"https://{https_server.url_host(ip)}:{https_server.port}"
     segno.make(f"{base}/?token={get_token()}", error="m").save(
         buf, kind="svg", scale=8, border=3, dark="#000000", light="#ffffff", xmldecl=False)
     return Response(buf.getvalue(), mimetype="image/svg+xml",
@@ -799,6 +890,12 @@ def start_generator():
     if not isinstance(req_data, dict):
         return jsonify({"error": "The request must be a JSON object"}), 400
     audio_device = req_data.get("audio_device", "default")
+
+    # Another device starting the output on this computer is a remote Start button: the timecode
+    # settings are this computer's, whatever the other device has in its own form
+    if not is_local_request() and audio_device != "browser":
+        host = state["host_config"] or {k: state[k] for k in HOST_CONFIG_KEYS}
+        req_data = dict(host, audio_device=audio_device)
 
     restart = bool(req_data.get("restart"))   # Save and Apply while the generator is running
     if state["running"] and not restart:
@@ -882,6 +979,10 @@ def start_generator():
         if audio_thread is not None and audio_thread.is_alive():
             audio_thread.join(timeout=3.0)
 
+    # A quick Stop then Start (two devices can press them) must not leave the old output playing
+    if not state["running"] and audio_thread is not None and audio_thread.is_alive():
+        audio_thread.join(timeout=3.0)
+
     _offset_history.clear()
     sync_external_clock()
     if state["time_source"] == "ntp" and state["ntp_max_stratum"] and not state["ntp_ok"]:
@@ -902,6 +1003,18 @@ def start_generator():
         audio_thread.start()
 
     return jsonify({**state, "server_time": time.time()})
+
+
+@app.route("/api/config", methods=["POST"])
+def set_host_config():
+    """The server computer's window reports its saved settings, for remote Start."""
+    if not is_local_request():
+        return jsonify({"error": "Only the computer running NavTime can change its settings"}), 403
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "The request must be a JSON object"}), 400
+    state["host_config"] = {k: body[k] for k in HOST_CONFIG_KEYS if k in body}
+    return jsonify({"ok": True})
 
 
 @app.route("/api/anchor", methods=["POST"])
@@ -960,6 +1073,10 @@ def set_timecode():
 
 def port_is_free(host, port):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        # Just after a restart, closed connections must not make the port look busy: a router
+        # forwards to a fixed port. (On Windows this option would hide a real listener.)
+        if os.name != "nt":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind((host, port))
             return True
@@ -1121,6 +1238,7 @@ def start_https(host, http_port):
         https_note = f"HTTPS could not start: {exc}"
         return
     https_server = server
+    https_note = server.note
 
 
 def network_choices():
@@ -1214,7 +1332,8 @@ def main(open_window=None):
         try:
             best = next((c for c in network_choices() if c["default"]), None)
             if best and not best["loopback"]:
-                url_for_phone = f"https://{best['ip']}:{https_server.port}" if https_server else best["url"]
+                url_for_phone = (f"https://{https_server.url_host(best['ip'])}:{https_server.port}"
+                                 if https_server else best["url"])
                 print(f"\n Scan with a phone camera to open {url_for_phone}\n")
                 segno.make(f"{url_for_phone}/?token={get_token()}", error="m").terminal(compact=True, border=2)
                 print()
@@ -1222,9 +1341,14 @@ def main(open_window=None):
             pass
     if https_server:
         print(f"\n HTTPS (best for phones and other computers): port {https_server.port}")
-        for _, ip in addresses:
-            print(f"   https://{ip}:{https_server.port}")
-        print(" A browser warns once until NavTime's certificate (/ca.crt) is installed on it.")
+        for host_shown in dict.fromkeys(https_server.url_host(ip) for _, ip in addresses):
+            print(f"   https://{host_shown}:{https_server.port}")
+        if https_server.note:
+            print(f" {https_server.note}")
+        if https_server.custom:
+            print(" Using your own certificate.")
+        else:
+            print(" A browser warns once until NavTime's certificate (/ca.crt) is installed on it.")
     else:
         print(f" {https_note}")
     print(f" Access token for other devices: {get_token()}")
