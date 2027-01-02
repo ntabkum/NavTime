@@ -61,9 +61,9 @@
                 'go': '#6b1712', 'go-hover': '#8a2018', 'stop': '#c8281c', 'stop-hover': '#a82017',
                 'btn-text': '#fff1ee', 'shadow': 'rgba(0,0,0,0.7)', 'logo-on': '#ff3b30' } }
         };
-        const SIZES = ['100', '75', '50'];
+        const TEXT_SIZES = { small: 0.88, normal: 1, large: 1.14 };   // text only
         const SETTINGS_KEY = 'nava_tc_settings';
-        const DEFAULT_SETTINGS = { size: '100', theme: 'midnight', layout: '' };   // layout: '' = not chosen yet
+        const DEFAULT_SETTINGS = { text: 'normal', theme: 'midnight', layout: '' };   // layout: '' = not chosen yet
         // iPhone and iPad follow the browser: the layout is the orientation the browser is in
         const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
         let uiSettings = Object.assign({}, DEFAULT_SETTINGS);
@@ -71,17 +71,17 @@
             const raw = localStorage.getItem(SETTINGS_KEY);
             if (raw) Object.assign(uiSettings, JSON.parse(raw));
         } catch (e) {}
-        uiSettings.size = String(uiSettings.size);
-        if (!SIZES.includes(uiSettings.size)) uiSettings.size = DEFAULT_SETTINGS.size;
+        if (!TEXT_SIZES[uiSettings.text]) uiSettings.text = DEFAULT_SETTINGS.text;
+        delete uiSettings.size;     // the old Interface Size: the interface now always scales itself
         if (!THEMES[uiSettings.theme]) uiSettings.theme = DEFAULT_SETTINGS.theme;
         if (!['portrait', 'landscape'].includes(uiSettings.layout)) uiSettings.layout = '';
 
         function applySettings() {
+            document.documentElement.style.setProperty('--ts', TEXT_SIZES[uiSettings.text]);
             const root = document.documentElement;
             const theme = THEMES[uiSettings.theme];
             for (const key in theme.vars) root.style.setProperty('--' + key, theme.vars[key]);
             root.style.colorScheme = theme.scheme;
-            root.setAttribute('data-size', uiSettings.size);
             const meta = document.querySelector('meta[name="theme-color"]');
             if (meta) meta.setAttribute('content', theme.vars['bg']);
         }

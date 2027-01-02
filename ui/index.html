@@ -68,6 +68,7 @@
                 <select id="follow_mode" name="follow_mode">
                     <option value="follow">Follow the server (same timecode as the server)</option>
                     <option value="own">Use this device's own settings</option>
+                    <option value="control">Follow and Control (share Start, Stop and settings with the server)</option>
                 </select>
             </div>
 
@@ -161,11 +162,11 @@
                 <div class="settings-stack">
                     <div class="size-layout">
                         <div>
-                            <label id="sizeLabel">Interface Size</label>
-                            <div class="seg" id="sizeSeg" role="group" aria-labelledby="sizeLabel">
-                                <button type="button" class="seg-btn" data-size="100" aria-pressed="true">100%</button>
-                                <button type="button" class="seg-btn" data-size="75" aria-pressed="false">75%</button>
-                                <button type="button" class="seg-btn" data-size="50" aria-pressed="false">50%</button>
+                            <label id="textLabel">Text Size</label>
+                            <div class="seg" id="textSeg" role="group" aria-labelledby="textLabel">
+                                <button type="button" class="seg-btn" data-text="small" aria-pressed="false">Small</button>
+                                <button type="button" class="seg-btn" data-text="normal" aria-pressed="true">Normal</button>
+                                <button type="button" class="seg-btn" data-text="large" aria-pressed="false">Large</button>
                             </div>
                         </div>
                         <div id="layoutGroup">

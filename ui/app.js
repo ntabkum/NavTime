@@ -4,6 +4,7 @@
         onLtcTimecode = (text) => { document.getElementById('tcDisplay').textContent = text; };
 
         let followingServer = false; // this device is playing the server's timecode right now
+        let controlJoined = false;   // Follow and Control: this device has joined the server's generator
         let followIntent = false;    // "Follow the server" is on: join, and re-join after a restart
         let followSig = '';          // which run / settings of the server we joined
         let followT0 = 0;
@@ -27,6 +28,14 @@
         let lastAppliedKey = '';  // what the current scale was computed for
 
         function fitToWindow() {
+            // Measure without a page scroll bar. One that happens to be showing makes the window look
+            // narrower than it is; once it goes, no size seems to fit and the scale drops to the minimum.
+            const root = document.documentElement;
+            root.style.overflow = 'hidden';
+            try { fitCard(); } finally { root.style.overflow = ''; }
+        }
+
+        function fitCard() {
             fitQueued = false;
             const root = document.documentElement;
             const box = document.querySelector('.container');
@@ -55,17 +64,21 @@
             }
             const wantWide = choice === 'landscape';
 
-            // The scale is a function of the window, the Layout and the Interface Size, nothing else.
+            // The scale is a function of the window, the Layout and the Text Size, nothing else.
             // Opening a tab, changing the time source or any other change of content never refits,
             // so the size cannot drift from one tab to the next.
-            const appliedKey = [width, height, choice, uiSettings.size, minFont].join('|');
+            const appliedKey = [width, height, choice, uiSettings.text, minFont].join('|');
             if (!decide && appliedKey === lastAppliedKey) return;
 
+            const panels = box.querySelector('.panels');
+            panels.style.removeProperty('--panel-h');
+            const pageHeight = () => {
+                const style = getComputedStyle(document.body);
+                return box.offsetHeight + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+            };
             const fits = (px) => {
                 root.style.fontSize = px + 'px';
-                const style = getComputedStyle(document.body);
-                const needed = box.offsetHeight + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-                return needed <= height && root.scrollWidth <= width;
+                return pageHeight() <= height && root.scrollWidth <= width;
             };
 
             // Tries both layouts with the Settings and Connect area at full height or, for small
@@ -102,24 +115,36 @@
             };
 
             let best = pick(false);
-            if (!best) { redecide = true; fitToWindow(); return; }
+            if (!best) { redecide = true; fitCard(); return; }
             // Small window: text would be tiny, so give the Generator tab the room instead
             const SMALL = window.matchMedia('(pointer: coarse)').matches ? 14 : 13;
             if (best.size < SMALL) {
+                // Text stays at the SMALL size while the shorter panels allow it, then shrinks. The
+                // size never jumps as the window is dragged past this point.
                 const alt = pick(true);
-                if (alt && (alt.size > best.size * 1.1 || !best.ok)) best = alt; else best = pick(false) || best;
+                if (alt && (alt.size > best.size || !best.ok)) {
+                    best = alt;
+                    if (best.size > SMALL) best.size = SMALL;
+                }
             }
             box.classList.toggle('compact-panels', !!best.compact);
             currentWide = best.wide;
 
             box.classList.toggle('wide-layout', best.wide);
-            // Interface Size is a fraction of the best fit
-            const scaled = best.size * (Number(uiSettings.size) / 100);
-            let px = Math.max(minFont, scaled);
+            // The interface always scales itself to the window
+            let px = Math.max(minFont, best.size);
             // Check the result for real: a scroll bar that appeared, or a font that measured differently,
             // must not leave the card running off the window
             for (let guard = 0; guard < 20 && px > minFont && !fits(px); guard++) px = Math.max(minFont, px * 0.97);
             root.style.fontSize = px + 'px';
+            // Shorter panels still use whatever height is left, up to their normal height
+            if (best.compact) {
+                const spare = height - pageHeight();
+                if (spare > 1) {
+                    panels.style.setProperty('--panel-h',
+                        Math.floor(Math.min(31.5 * px, panels.offsetHeight + spare - 1)) + 'px');
+                }
+            }
             lastAppliedKey = appliedKey;
         }
 
@@ -152,9 +177,18 @@
         }
 
         async function loadDevices() {
+            const select = document.getElementById('audio_device');
+            if (isRemoteClient) {
+                // Another device plays through its own output only (its speakers, headphones or
+                // whatever is connected to it), never through the server computer
+                select.innerHTML = '<option value="browser">This Device</option>';
+                select.value = 'browser';
+                select.closest('.form-group').hidden = true;
+                if (window.refreshFollowField) window.refreshFollowField();
+                return;
+            }
             const res = await fetch('/api/devices');
             const devices = await res.json();
-            const select = document.getElementById('audio_device');
 
             select.innerHTML = `
                 <option value="browser">This Device / Browser Audio (Recommended for Remote)</option>
@@ -190,6 +224,7 @@
                 followSig = serverSignature(st);
                 followT0 = st.manual_t0;
                 followingServer = true;
+                controlJoined = true;
             } catch (err) {
                 followSig = '';
             } finally {
@@ -242,33 +277,112 @@
                 && document.getElementById('follow_mode').value === 'own');
         }
 
-        // Another device with its output set to the server is a remote Start / Stop button for the
-        // server's generator. It uses the server's settings and changes none of them.
-        function remoteControl() {
-            return isRemoteClient && !soloRunning && document.getElementById('audio_device').value !== 'browser';
+        // "Follow and Control": this device follows the server's timecode and also works the server's
+        // Start, Stop and settings. The settings it shows and saves are the server's own.
+        function controlsServer() {
+            return isRemoteClient && document.getElementById('follow_mode').value === 'control';
         }
 
-        // The server computer tells the engine its saved settings, so a remote Start uses them
+        // Playing the server's generator, whether or not this device also controls it
+        function joinsServer() { return followsServer() || controlsServer(); }
+
+        function activeGen() { return controlsServer() ? sharedGen : savedGen; }
+
+        function configBody(v, offset, audio) {
+            return {
+                time_source: v.time_source, ntp_server: v.ntp_server, time_server_url: v.time_server_url,
+                ntp_max_stratum: parseInt(v.ntp_max_stratum, 10) || 0, fps: parseFloat(v.fps),
+                drop_frame: v.drop_frame === 'true', manual_start: v.manual_start, timezone: v.timezone,
+                offset_seconds: offset, audio_device: audio
+            };
+        }
+
+        let publishing = false;
+
+        async function postConfig(body) {
+            publishing = true;
+            try {
+                const res = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                         body: JSON.stringify(body) });
+                const result = await res.json();
+                if (res.ok) seenRev = result.rev;
+            } catch (e) {
+            } finally {
+                publishing = false;
+            }
+        }
+
+        // The server computer's window shares its settings with the devices that control it
         function publishHostConfig() {
             if (isRemoteClient) return;
-            const v = savedGen;
-            fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    time_source: v.time_source, ntp_server: v.ntp_server, time_server_url: v.time_server_url,
-                    ntp_max_stratum: parseInt(v.ntp_max_stratum, 10) || 0, fps: parseFloat(v.fps),
-                    drop_frame: v.drop_frame === 'true', manual_start: v.manual_start, timezone: v.timezone,
-                    offset_seconds: parseFloat(document.getElementById('offset_seconds').value) || 0
-                }) }).catch(() => {});
+            return postConfig(configBody(savedGen, parseFloat(document.getElementById('offset_seconds').value) || 0,
+                                         document.getElementById('audio_device').value));
         }
 
-        // The run this window is playing itself, so that a remote Stop ends it here too
-        let localRunId = 0;
+        function sharedStartData() { return configBody(sharedGen, sharedOffset, sharedAudio); }
 
-        function obeyRemoteStop(st) {
-            if (isRemoteClient || !browserRunning || followingServer || followIntent || !localRunId) return;
-            const stopped = st.run_id >= localRunId && !st.running;
-            const replaced = st.run_id > localRunId && st.audio_device !== 'browser';
-            if (stopped || replaced) { localRunId = 0; stopBrowserAudio(); }
+        // Another device changed the shared settings: the server's window and every device that
+        // controls it show the new ones
+        function adoptSharedConfig(st) {
+            const c = st.host_config;
+            if (!c || st.config_rev === seenRev) return;
+            // Not while the settings are being edited here
+            if (document.getElementById('tabSetBtn').getAttribute('aria-selected') === 'true') return;
+            seenRev = st.config_rev;
+            const g = {
+                time_source: String(c.time_source), ntp_server: String(c.ntp_server),
+                ntp_max_stratum: String(c.ntp_max_stratum || 0), timezone: String(c.timezone),
+                time_server_url: String(c.time_server_url || ''), fps: String(c.fps),
+                drop_frame: String(!!c.drop_frame), manual_start: String(c.manual_start)
+            };
+            sharedGen = g;
+            sharedOffset = Number(c.offset_seconds) || 0;
+            sharedAudio = c.audio_device || 'browser';
+            if (!isRemoteClient) {          // the server's own window: the shared settings are its own
+                savedGen = g;
+                try { localStorage.setItem(GEN_KEY, JSON.stringify(savedGen)); } catch (e) {}
+                writeGenFields(g);
+                updateSummary();
+            } else if (controlsServer()) {
+                writeGenFields(g);
+                updateSummary();
+            }
+        }
+
+        // The run this window is playing itself, so that a remote Stop or Save ends or renews it here too
+        let localRunId = 0;
+        let startingLocal = false;
+
+        async function obeyRemoteChange(st) {
+            if (isRemoteClient || !browserRunning || followingServer || followIntent || !localRunId
+                    || startingLocal || joining) return;
+            if (!st.running) {
+                if (st.run_id >= localRunId) { localRunId = 0; stopBrowserAudio(); }
+            } else if (st.run_id > localRunId) {
+                if (st.audio_device !== 'browser') { localRunId = 0; stopBrowserAudio(); return; }
+                localRunId = st.run_id;     // another device restarted it with new settings: play those
+                await joinServer(st);
+                followingServer = false;
+                controlJoined = false;
+            }
+        }
+
+        // Follow and Control: Start is the server's Start. A generator that is already running is
+        // joined, never restarted.
+        async function startServerForControl() {
+            try {
+                const cur = await (await fetch('/api/status', { cache: 'no-store' })).json();
+                if (cur.running) return true;
+                const res = await fetch('/api/start', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                        body: JSON.stringify(sharedStartData()) });
+                const result = await res.json();
+                if (res.ok) return true;
+                alert(result.error || 'Could not start the generator');
+            } catch (err) {
+                alert('Could not reach the server.');
+            }
+            discardPrimedAudio();
+            return false;
         }
 
         async function startOwnGenerator(data) {
@@ -304,7 +418,7 @@
                 if (!ownGenerator()) try {
                     const cur = await (await fetch('/api/status', { cache: 'no-store' })).json();
                     // A device that follows the server may join a running generator; any other Start does nothing
-                    if (cur.running && !followsServer()) { updateStateUI(cur); return; }
+                    if (cur.running && !joinsServer()) { updateStateUI(cur); return; }
                 } catch (err) {}
             }
             if (document.getElementById('audio_device').value === 'browser' &&
@@ -313,9 +427,11 @@
             const data = readConfig();
             if (restart) data.restart = true;
 
-            if (!restart && data.audio_device === 'browser' && document.getElementById('follow_mode').value === 'follow') {
+            if (!restart && joinsServer()) {
                 // Follow the server: join its generator now, or as soon as it starts, and keep
                 // following through stops and restarts until Stop is pressed on this device.
+                // Follow and Control starts the server's generator first, when it is not running.
+                if (controlsServer() && !(await startServerForControl())) return;
                 stopBrowserAudio();
                 adoptPrimedAudio();
                 followIntent = true;
@@ -335,12 +451,19 @@
             holdDisplay = false;
             stopBrowserAudio(true);
 
-            const res = await fetch('/api/start', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(data)
-            });
-            const result = await res.json();
+            startingLocal = true;
+            let res, result;
+            try {
+                res = await fetch('/api/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                });
+                result = await res.json();
+                if (res.ok && data.audio_device === 'browser') localRunId = result.run_id;
+            } finally {
+                startingLocal = false;
+            }
 
             if (!res.ok) {
                 discardPrimedAudio();
@@ -371,6 +494,16 @@
         async function stopGenerator() {
             const wasPlaying = browserRunning;   // this device was playing the timecode
             stopBrowserAudio();
+            if (controlsServer()) {    // Follow and Control: Stop is the server's Stop
+                followIntent = false;
+                followingServer = false;
+                controlJoined = false;
+                const tc = wasPlaying ? document.getElementById('tcDisplay').textContent : null;
+                const res = await fetch('/api/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                        body: JSON.stringify({ timecode: tc }) });
+                updateStateUI(await res.json());
+                return;
+            }
             if (followIntent || followingServer) {
                 // This device only follows: stopping it leaves the server's generator running
                 followIntent = false;
@@ -410,13 +543,11 @@
 
         // Following the server never starts a generator on this device, it only joins the server's
         function updateStartLabel() {
-            const remote = remoteControl();
-            const following = followsServer() || remote;     // either way the server's settings apply
-            document.getElementById('startBtn').textContent = following ? 'Start' : 'Start Generator';
-            document.getElementById('offset_seconds').closest('.form-group').hidden = remote;
-            // A device that follows the server uses the server's timecode settings, so the Timecode
-            // settings and the Reset button have no meaning for it
-            document.getElementById('timecodeSection').hidden = following;
+            document.getElementById('startBtn').textContent = joinsServer() ? 'Start' : 'Start Generator';
+            // A device that only follows the server uses the server's timecode settings, so the Timecode
+            // settings and the Reset button have no meaning for it. One that also controls the server
+            // shows and changes them.
+            document.getElementById('timecodeSection').hidden = followsServer();
             if (lastStatus) updateResetButton(lastStatus);
         }
 
@@ -426,7 +557,7 @@
             const own = ownGenerator();
             const active = browserRunning || (!own && st.running);
             document.querySelector('.logo').classList.toggle('logo-on', !!active);
-            document.getElementById('startBtn').disabled = !!(browserRunning || followIntent || (!own && st.running && !followsServer()));
+            document.getElementById('startBtn').disabled = !!(browserRunning || followIntent || (!own && st.running && !joinsServer()));
             if (active) {
                 badge.className = 'status-badge running';
                 badge.textContent = browserRunning ? 'Running (This Device Audio)'
@@ -475,9 +606,10 @@
         // value where it stopped. In Manual Start Time, Reset (or Save and Apply while stopped)
         // sets it back to the start time.
         function startTimecodeText() {
-            let text = normalizeTimecode(savedGen.manual_start);
-            const f = parseFloat(savedGen.fps);
-            if (savedGen.drop_frame === 'true' && Math.abs(f - 29.97) < 0.01) {
+            const gen = activeGen();
+            let text = normalizeTimecode(gen.manual_start);
+            const f = parseFloat(gen.fps);
+            if (gen.drop_frame === 'true' && Math.abs(f - 29.97) < 0.01) {
                 text = text.replace(/:(\d\d)$/, ';$1');
             }
             return text;
@@ -492,7 +624,7 @@
         }
 
         async function resetTimecode() {
-            if (savedGen.time_source === 'manual') await postTimecode(startTimecodeText());
+            if (activeGen().time_source === 'manual') await postTimecode(startTimecodeText());
         }
 
         function showIdleTimecode(st) {
@@ -504,7 +636,7 @@
         // Reset is offered while stopped in Manual Start Time
         function updateResetButton(st) {
             const idle = !!st && (ownGenerator() || !st.running) && !browserRunning && !followIntent;
-            document.getElementById('resetTcBtn').hidden = !(idle && savedGen.time_source === 'manual' && !followsServer() && !remoteControl());
+            document.getElementById('resetTcBtn').hidden = !(idle && activeGen().time_source === 'manual' && !followsServer());
         }
 
         async function pollStatus() {
@@ -512,8 +644,16 @@
                 const res = await fetch('/api/status');
                 const st = await res.json();
                 if (followIntent) await followTick(st);
-                obeyRemoteStop(st);
-                if (!isRemoteClient && !st.host_config) publishHostConfig();
+                if (controlsServer() && followIntent && controlJoined && !st.running) {
+                    // The server was stopped (here, or from another device): this device stops with it
+                    followIntent = false;
+                    followingServer = false;
+                    controlJoined = false;
+                    stopBrowserAudio();
+                }
+                await obeyRemoteChange(st);
+                adoptSharedConfig(st);
+                if (!isRemoteClient && !st.host_config && !publishing) publishHostConfig();
                 lastStatus = st;
                 updateSummary();
                 updateStateUI(st);
@@ -529,6 +669,11 @@
         const GEN_DEFAULTS = { time_source: 'pc', manual_start: '00:00:00:00', ntp_server: 'pool.ntp.org', ntp_max_stratum: '0',
                                timezone: 'local', time_server_url: '', fps: '29.97', drop_frame: 'true' };
         let savedGen = Object.assign({}, GEN_DEFAULTS);
+        // Follow and Control shows the server's settings, which are kept apart from this device's own
+        let sharedGen = Object.assign({}, GEN_DEFAULTS);
+        let sharedOffset = 0;
+        let sharedAudio = 'browser';
+        let seenRev = -1;        // the last shared-settings revision this window has loaded or posted
         let noteTimer = null;
 
         // The four listed servers are fixed. "Other" unlocks the address box for any server.
@@ -580,15 +725,11 @@
 
         function updateSummary() {
             const line = document.getElementById('summaryLine');
-            const remote = remoteControl();
-            const following = remote || followsServer();
             let text, hidden = false;
-            if (following) {
-                // This device uses the server's settings: show the server's frame rate. A remote
-                // Start button shows it before the server runs too, as that is what it will start.
-                let st = lastStatus;
-                if (remote && st && !st.running && st.host_config) st = st.host_config;
-                if (st && (remote || st.running)) {
+            if (followsServer()) {
+                // This device uses the server's settings: show the server's frame rate
+                const st = lastStatus;
+                if (st && st.running) {
                     text = 'Server: ' + st.fps + ' fps';
                     if (Math.abs(st.fps - 29.97) < 0.01) text += st.drop_frame ? ' DF' : ' NDF';
                 } else {
@@ -634,14 +775,32 @@
                     return;
                 }
             }
-            savedGen = v;
-            try { localStorage.setItem(GEN_KEY, JSON.stringify(savedGen)); } catch (e) {}
+            if (controlsServer()) {
+                sharedGen = v;           // the server's settings, not this device's own
+            } else {
+                savedGen = v;
+                try { localStorage.setItem(GEN_KEY, JSON.stringify(savedGen)); } catch (e) {}
+            }
             saveSettings();
             showTab('gen');
             publishHostConfig();
 
-            if (remoteControl()) {     // the timecode settings belong to the server computer
-                showNote('Settings saved. Start and Stop use the server\u2019s timecode settings.');
+            if (controlsServer()) {    // Follow and Control: the server takes the settings, running or not
+                await postConfig(configBody(v, sharedOffset, sharedAudio));
+                let st = null;
+                try { st = await (await fetch('/api/status', { cache: 'no-store' })).json(); } catch (e) {}
+                if (st && st.running) {
+                    const data = sharedStartData();
+                    data.restart = true;
+                    const res = await fetch('/api/start', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                            body: JSON.stringify(data) });
+                    const result = await res.json();
+                    if (!res.ok) { alert(result.error || 'Could not apply the settings'); return; }
+                    updateStateUI(result);
+                } else if (v.time_source === 'manual') {
+                    await postTimecode(startTimecodeText());
+                }
+                showNote('Settings saved and applied to the server.');
                 return;
             }
 
@@ -683,7 +842,7 @@
         function showTab(name) {
             if (name !== 'settings') {
                 // Leaving Settings: drop any timecode edits that were not saved
-                writeGenFields(savedGen);
+                writeGenFields(activeGen());
                 updateSummary();
             }
             const panels = { gen: 'configForm', settings: 'panelSettings', connect: 'panelConnect' };
@@ -850,7 +1009,11 @@
             const sel = document.getElementById('follow_mode');
             let saved = null;
             try { saved = localStorage.getItem(FOLLOW_KEY); } catch (e) {}
-            sel.value = (saved === 'follow' || saved === 'own') ? saved : (isRemoteClient ? 'follow' : 'own');
+            // Following and controlling the server is for other devices; the server's own window has no use for it
+            if (!isRemoteClient) sel.querySelector('option[value="control"]').remove();
+            const valid = isRemoteClient ? ['follow', 'own', 'control'] : ['follow', 'own'];
+            sel.value = valid.includes(saved) ? saved : (isRemoteClient ? 'follow' : 'own');
+            writeGenFields(activeGen());
             const refresh = () => {
                 const browser = document.getElementById('audio_device').value === 'browser';
                 document.getElementById('followField').style.display = browser ? '' : 'none';
@@ -860,11 +1023,15 @@
             };
             sel.addEventListener('change', () => {
                 try { localStorage.setItem(FOLLOW_KEY, sel.value); } catch (e) {}
+                writeGenFields(activeGen());     // this device's own settings, or the server's
                 updateStartLabel();
                 updateSummary();
                 if (lastStatus) updateStateUI(lastStatus);
             });
-            document.getElementById('audio_device').addEventListener('change', refresh);
+            document.getElementById('audio_device').addEventListener('change', () => {
+                refresh();
+                publishHostConfig();     // the server's window shares where its own audio goes
+            });
             refresh();
             window.refreshFollowField = refresh;   // loadDevices() rebuilds the audio list
         }
@@ -897,8 +1064,8 @@
         }
 
         function refreshSettingsUI() {
-            document.querySelectorAll('#sizeSeg .seg-btn').forEach(b => {
-                b.setAttribute('aria-pressed', b.dataset.size === uiSettings.size ? 'true' : 'false');
+            document.querySelectorAll('#textSeg .seg-btn').forEach(b => {
+                b.setAttribute('aria-pressed', b.dataset.text === uiSettings.text ? 'true' : 'false');
             });
             document.querySelectorAll('#themeGrid .theme-card').forEach(b => {
                 b.setAttribute('aria-pressed', b.dataset.theme === uiSettings.theme ? 'true' : 'false');
@@ -917,8 +1084,8 @@
         }
 
         function initSettingsUI() {
-            document.querySelectorAll('#sizeSeg .seg-btn').forEach(b => {
-                b.addEventListener('click', () => changeSettings({ size: b.dataset.size }));
+            document.querySelectorAll('#textSeg .seg-btn').forEach(b => {
+                b.addEventListener('click', () => changeSettings({ text: b.dataset.text }));
             });
             document.querySelectorAll('#layoutSeg .seg-btn').forEach(b => {
                 b.addEventListener('click', () => { redecide = true; changeSettings({ layout: b.dataset.layout }); });
@@ -954,7 +1121,7 @@
 
             document.getElementById('resetSettingsBtn').addEventListener('click', () => {
                 writeGenFields(GEN_DEFAULTS);          // takes effect once Save and Apply is pressed
-                changeSettings(DEFAULT_SETTINGS);      // size and theme preview and save immediately
+                changeSettings(DEFAULT_SETTINGS);      // text size and theme preview and save immediately
             });
             document.getElementById('saveApplyBtn').addEventListener('click', saveAndApply);
             refreshSettingsUI();
