@@ -92,6 +92,7 @@ jobs:
           NAVA_NO_BROWSER: "1"
           NAVA_HOST: "127.0.0.1"
           NAVA_PORT: "5099"
+          NAVA_HTTPS_PORT: "5499"
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then
             BIN="dist/NavTime.app/Contents/MacOS/NavTime"
@@ -118,6 +119,8 @@ jobs:
             check "http://127.0.0.1:5099/api/qr?ip=127.0.0.1" "<svg"
             check http://127.0.0.1:5099/api/version "${{ steps.ver.outputs.version }}"
             check http://127.0.0.1:5099/ NavTime
+            # HTTPS must be in the packaged app too (-k: the runner does not trust NavTime's certificate)
+            curl -fsk -o /dev/null https://127.0.0.1:5499/api/status || { echo "::error::HTTPS did not answer"; ok=0; }
           fi
           kill "$PID" 2>/dev/null || true
           [ "$ok" = 1 ] || { echo "::error::App did not start"; exit 1; }
