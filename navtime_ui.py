@@ -120,7 +120,9 @@ def open_window(port, url, timeout=15.0):
     if browser:
         try:
             subprocess.Popen(
-                [browser, f"--app={url}", "--window-size=720,900"],
+                # The window may start the audio by itself when a remote device starts the timecode
+                [browser, f"--app={url}", "--window-size=720,900",
+                 "--autoplay-policy=no-user-gesture-required"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
